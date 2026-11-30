@@ -153,15 +153,6 @@ export MCP_TOKEN_AUDIENCE="${MCP_TOKEN_AUDIENCE:-https://kubernetes.default.svc}
 
 IMPORTANT: Derive the audience, do not hardcode it. Both the kube-apiserver's and the oauth-apiserver's `--api-audiences` track `.spec.serviceAccountIssuer`. That is `https://kubernetes.default.svc` on a normal cluster, but a cloud STS URL on ROSA and HCP, where a hardcoded value rejects every token with a bare `401` - user and ServiceAccount tokens alike.
 
-Authorino runs in the namespace of whichever Kuadrant instance reconciles this gateway. Find it rather than guessing, because next to OpenShift AI MaaS it is `kuadrant-system` and not `mcp-gateway`:
-
-[source,bash]
-----
-export AUTHORINO_SA_NAMESPACE=$(oc get deploy -A \
-  -o jsonpath='{range .items[?(@.metadata.name=="authorino")]}{.metadata.namespace}{"\n"}{end}' | head -1)
-echo "$AUTHORINO_SA_NAMESPACE"
-----
-
 === Step 1: Remove the {rhbk} Policies
 
 Skip this if you never ran Phases 7 and 8.
@@ -173,7 +164,31 @@ oc delete authpolicy mcp-auth-policy mcp-authz-policy -n mcp-gateway --ignore-no
 
 IMPORTANT: Leaving them attached does not produce an error you will notice. The loser gets `Enforced=False` with reason `Overridden` and nothing else complains. Worse, the Phase 7 policy and the Phase 10 authentication policy both use `defaults:`, which puts them into Kuadrant's merge machinery, so the result can be a partial merge rather than a clean win. Delete them - do not try to reason about the merge. Confirm with `oc get authpolicy -n mcp-gateway` that only the Phase 10 policies remain.
 
-=== Step 2: Confirm Authorino Can Review Tokens and Access
+=== Step 2: Create the Kuadrant CR
+
+Same CR as xref:07-authentication.adoc[Phase 7]. Skip it if Phase 7 already created one, or if OpenShift AI MaaS owns the only instance on the cluster (see xref:rhcl-15.adoc#one-kuadrant[RHCL 1.5]).
+
+[source,bash]
+----
+oc apply -f manifests/07-authentication/kuadrant.yaml
+
+oc wait kuadrant/kuadrant -n mcp-gateway --for=condition=Ready --timeout=120s
+----
+
+Restart the gateway proxy so it picks up the Kuadrant WASM plugin, exactly as xref:07-authentication.adoc[Phase 7] does. A proxy that started before the plugin was available can fail the first fetch and then block all traffic:
+
+[source,bash]
+----
+GATEWAY_DEPLOY=$(oc get deploy -n mcp-gateway \
+  -l gateway.networking.k8s.io/gateway-name=mcp-gateway -o name | head -1)
+
+oc rollout restart "$GATEWAY_DEPLOY" -n mcp-gateway
+oc rollout status "$GATEWAY_DEPLOY" -n mcp-gateway --timeout=120s
+----
+
+NOTE: Creating the Kuadrant CR is also what makes Kuadrant deploy the Authorino instance. That is why it comes before the Authorino permission check below: on a fresh install there is no Authorino deployment to look at until this step has run.
+
+=== Step 3: Confirm Authorino Can Review Tokens and Access
 
 `kubernetesTokenReview` creates TokenReviews and `kubernetesSubjectAccessReview` creates SubjectAccessReviews. In a standard Kuadrant or {rhcl} install Authorino already has both: the Authorino operator creates a ClusterRoleBinding named `authorino-k8s-auth` bound to the `authorino-manager-k8s-auth-role` ClusterRole for every instance. So this step is usually a confirmation, not a change.
 
@@ -181,7 +196,8 @@ Test the permission rather than looking for a role name:
 
 [source,bash]
 ----
-export AUTHORINO_SA="system:serviceaccount:${AUTHORINO_SA_NAMESPACE}:authorino-authorino"
+AUTHORINO_SA_NAMESPACE=$(oc get authorino -A -o jsonpath='{.items[0].metadata.namespace}')
+export AUTHORINO_SA="system:serviceaccount:${AUTHORINO_SA_NAMESPACE:-mcp-gateway}:authorino-authorino"
 
 oc auth can-i create tokenreviews.authentication.k8s.io --as="$AUTHORINO_SA"
 oc auth can-i create subjectaccessreviews.authorization.k8s.io --as="$AUTHORINO_SA"
@@ -203,17 +219,6 @@ envsubst < manifests/10-openshift-native-auth/authorino-auth-delegator.yaml.tmpl
 ----
 
 TIP: Do not go looking for `system:auth-delegator` in the existing bindings. Authorino is not bound to it, so a check filtering on that name always comes up empty and sends you to apply something you do not need. When the permission really is missing, Authorino logs `cannot create tokenreviews.authentication.k8s.io` and the client sees a blanket `401` that looks exactly like a bad token.
-
-=== Step 3: Create the Kuadrant CR
-
-Same CR as xref:07-authentication.adoc[Phase 7]. Skip it if Phase 7 already created one, or if OpenShift AI MaaS owns the only instance on the cluster (see xref:rhcl-15.adoc#one-kuadrant[RHCL 1.5]).
-
-[source,bash]
-----
-oc apply -f manifests/07-authentication/kuadrant.yaml
-
-oc wait kuadrant/kuadrant -n mcp-gateway --for=condition=Ready --timeout=120s
-----
 
 === Step 4: Point oauthProtectedResource at the {ocp-short} OAuth Server
 
@@ -354,7 +359,7 @@ oc wait ratelimitpolicy/mcp-gateway-ratelimit -n mcp-gateway \
 limits:
   "per-user":
     when:
-      - predicate: "!request.path.contains('/.well-known')"
+      - predicate: "!request.url_path.contains('/.well-known')"
     rates:
       - limit: 30
         window: 1m
@@ -600,7 +605,7 @@ for i in $(seq 1 35); do
 done; echo
 ----
 
-The first 30 return `200`, the rest `429`. Then repeat one call with `$SA_TOKEN`: it must still succeed, which is what proves the counter is per identity and not one shared bucket.
+You get `429` once the identity has used 30 requests in the current minute. The earlier `initialize` and tool calls in this section already spent part of that budget, so the switch usually happens before the 30th call of this loop - seeing it at 29 is normal, not a bug. Then repeat one call with `$SA_TOKEN`: it must return `200`, which is what proves the counter is per identity and not one shared bucket.
 
 [#oauth-openshift]
 == OAuth 2.1 Discovery Against {ocp-short}, and Its Limits

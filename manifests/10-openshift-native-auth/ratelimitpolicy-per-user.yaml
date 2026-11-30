@@ -33,8 +33,10 @@ spec:
       # The AuthPolicy skips authentication on /.well-known, so there is no
       # identity to count there. Without this the counter is unresolvable and
       # the limit is silently skipped for discovery traffic.
+      # url_path, not path - see the authentication policy. With request.path a
+      # query string containing /.well-known also skips the counter.
       when:
-        - predicate: "!request.path.contains('/.well-known')"
+        - predicate: "!request.url_path.contains('/.well-known')"
       rates:
         - limit: 30
           window: 1m

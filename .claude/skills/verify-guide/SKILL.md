@@ -184,7 +184,17 @@ Add results to TOTAL_PASSED/TOTAL_FAILED/TOTAL_WARNED.
 
 Skip this phase if `--skip-blindspot` was passed.
 
-Checks 1-10 apply to every track. Checks 11-17 apply only on the OpenShift-native track (`--with-openshift-auth`); skip them and report SKIPPED otherwise. Run ALL of them regardless of individual failures.
+Route the checks by track. Running a check against a track that deliberately omits its components produces failures on a correct installation.
+
+| Checks | Run on | Why |
+|--------|--------|-----|
+| 1-6 | every track | Gateway, Route, endpoint and CRD state, independent of identity |
+| 7-10 | Keycloak track only (`--with-auth`) | They need Keycloak discovery, the Phase 7/8 policy names, Keycloak users and Phase 9 virtual servers, none of which exist on a Phase 10 install |
+| 11-17 | OpenShift-native track only (`--with-openshift-auth`) | Phase 10 policies, RBAC and TokenReview |
+| Content 1-7 | every track (6-7 Keycloak only) | As already marked per check |
+| Content 8-11 | OpenShift-native track only | Phase 10 page claims |
+
+Report the checks you skipped as SKIPPED with the reason, and do not count them as passes. Within the set you do run, run ALL of them regardless of individual failures.
 
 Note on Checks 1, 2 and 4: they assume the `openshift-default` GatewayClass (Track B), where the proxy and its Route land in `gateway-system`. On Track A (`istio` GatewayClass, the script default) the proxy Deployment is `mcp-gateway-istio` in `mcp-gateway` and there is an explicit Route in `mcp-gateway`. Detect the class first and check the matching namespace:
 

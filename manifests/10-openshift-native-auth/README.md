@@ -212,7 +212,7 @@ WASM plugin to EnvoyFilter resources, which broke automatic passing of identity
 data into the plugin context, so a counter without an explicit export fails
 silently and nothing is rate limited (RHOAIENG-76586).
 
-The limit also carries `when: [!request.path.contains('/.well-known')]`, because
+The limit also carries `when: [!request.url_path.contains('/.well-known')]`, because
 the AuthPolicy skips authentication there and an unresolvable counter would make
 discovery traffic unlimited.
 

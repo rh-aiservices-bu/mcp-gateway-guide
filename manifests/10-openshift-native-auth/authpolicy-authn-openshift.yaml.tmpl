@@ -51,7 +51,13 @@ spec:
     when:
       # OAuth discovery has to stay reachable without a token, or clients can
       # never find out how to get one.
-      - predicate: "!request.path.contains('/.well-known')"
+      #
+      # url_path, not path. request.path includes the query string, so
+      # "!request.path.contains('/.well-known')" is false for
+      # POST /mcp?probe=/.well-known and the whole policy is skipped: an
+      # unauthenticated caller then gets a session and can enumerate every tool.
+      # Verified on RHCL 1.4. request.url_path excludes the query.
+      - predicate: "!request.url_path.contains('/.well-known')"
     rules:
       authentication:
         "openshift-users":

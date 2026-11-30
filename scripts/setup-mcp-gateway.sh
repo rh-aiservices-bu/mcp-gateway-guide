@@ -458,6 +458,23 @@ phase_10() {
         sleep 10
     done
 
+    # Restart the gateway proxy so it fetches the Kuadrant WASM plugin. A proxy
+    # that came up before the plugin was available can fail the first fetch and
+    # then block all traffic. Same step as phase_7.
+    log_step "Restarting the gateway proxy to load the Kuadrant WASM plugin"
+    GATEWAY_DEPLOY=$(oc get deploy -n ${MCP_NS} -l gateway.networking.k8s.io/gateway-name=mcp-gateway -o name 2>/dev/null | head -1)
+    if [[ -n "$GATEWAY_DEPLOY" ]]; then
+        run "oc rollout restart ${GATEWAY_DEPLOY} -n ${MCP_NS}"
+        run "oc rollout status ${GATEWAY_DEPLOY} -n ${MCP_NS} --timeout=120s"
+    else
+        log_warn "Could not find the gateway proxy Deployment in ${MCP_NS}"
+    fi
+
+    # Creating the Kuadrant CR above is what makes Kuadrant deploy Authorino, so
+    # re-read the namespace now rather than before it existed.
+    AUTHORINO_SA_NAMESPACE=$(oc get authorino -A -o jsonpath='{.items[0].metadata.namespace}' 2>/dev/null)
+    export AUTHORINO_SA_NAMESPACE="${AUTHORINO_SA_NAMESPACE:-$MCP_NS}"
+
     # The Authorino operator already binds authorino-manager-k8s-auth-role for
     # every instance, so this is normally a no-op. Test the permission rather
     # than guessing at role names, and only bind if it is genuinely missing.
@@ -485,14 +502,22 @@ phase_10() {
 
     log_step "Waiting for AuthPolicy to be Enforced..."
     run "sleep 10"
-    run "oc wait authpolicy/mcp-auth-policy-openshift -n ${MCP_NS} --for=condition=Enforced --timeout=60s" || log_warn "AuthPolicy enforcement check timed out"
+    if ! run "oc wait authpolicy/mcp-auth-policy-openshift -n ${MCP_NS} --for=condition=Enforced --timeout=60s"; then
+        log_error "Authentication AuthPolicy never reached Enforced. The gateway is not protected."
+        log_error "Check: oc get authpolicy -n ${MCP_NS} -o yaml | grep -A5 conditions"
+        exit 1
+    fi
 
     log_step "Applying authorization AuthPolicy (internal mcps listener)"
     run "envsubst < ${REPO_ROOT}/manifests/10-openshift-native-auth/authpolicy-authz-openshift.yaml.tmpl | oc apply -f -"
 
     log_step "Waiting for AuthPolicy to be Enforced..."
     run "sleep 10"
-    run "oc wait authpolicy/mcp-authz-policy-openshift -n ${MCP_NS} --for=condition=Enforced --timeout=60s" || log_warn "AuthPolicy enforcement check timed out"
+    if ! run "oc wait authpolicy/mcp-authz-policy-openshift -n ${MCP_NS} --for=condition=Enforced --timeout=60s"; then
+        log_error "Authorization AuthPolicy never reached Enforced. Tool access is NOT restricted."
+        log_error "A reason of Overridden means a Phase 7 or 8 policy is still attached."
+        exit 1
+    fi
 
     log_step "Creating tool RBAC (ClusterRoles, ServiceAccount and bindings)"
     run "oc apply -f ${REPO_ROOT}/manifests/10-openshift-native-auth/rbac/clusterrole-mcp-tools-full.yaml"

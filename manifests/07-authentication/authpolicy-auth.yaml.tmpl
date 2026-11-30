@@ -11,7 +11,12 @@ spec:
     sectionName: mcp
   defaults:
     when:
-      - predicate: "!request.path.contains('/.well-known')"
+      # url_path, not path. request.path includes the query string, so with
+      # request.path a request to POST /mcp?probe=/.well-known matches this
+      # exclusion, the whole AuthPolicy is skipped, and an unauthenticated
+      # caller gets a session and can enumerate every tool. Verified on
+      # RHCL 1.4. request.url_path excludes the query string.
+      - predicate: "!request.url_path.contains('/.well-known')"
     rules:
       authentication:
         "keycloak":

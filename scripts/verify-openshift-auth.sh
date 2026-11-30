@@ -45,7 +45,12 @@ fi
 MCP_NS="${MCP_NS:-mcp-gateway}"
 AGENT_NS="${AGENT_NS:-mcp-test}"
 AGENT_SA="${AGENT_SA:-mcp-agent}"
-AUDIENCE="${AUDIENCE:-https://kubernetes.default.svc}"
+# Derive the audience the same way phase_10 does. A hardcoded default mints a
+# token the policy rejects on a cluster with a cloud STS issuer (ROSA/HCP).
+if [[ -z "${AUDIENCE:-}" ]]; then
+    AUDIENCE=$(oc get authentication.config/cluster -o jsonpath='{.spec.serviceAccountIssuer}' 2>/dev/null)
+    AUDIENCE="${AUDIENCE:-https://kubernetes.default.svc}"
+fi
 
 CLUSTER_DOMAIN=$(oc get ingresses.config.openshift.io cluster -o jsonpath='{.spec.domain}')
 MCP_HOSTNAME="mcp.${CLUSTER_DOMAIN}"
@@ -58,6 +63,20 @@ trap cleanup EXIT
 FAILURES=0
 fail() { log_error "$*"; FAILURES=$((FAILURES + 1)); }
 
+# These requests carry a cluster bearer token. By default we skip certificate
+# verification, because workshop clusters serve an ingress cert from a CA the
+# client does not trust - this is also what scripts/verify.sh does. Set
+# MCP_CACERT to a bundle to verify instead, which you should do on any cluster
+# whose network you do not control.
+if [[ -n "${MCP_CACERT:-}" ]]; then
+    CURL_TLS=(--cacert "$MCP_CACERT")
+    log_info "TLS:            verifying against $MCP_CACERT"
+else
+    CURL_TLS=(-k)
+    log_warn "TLS verification is OFF and these requests send your cluster token."
+    log_warn "Set MCP_CACERT=/path/to/ca.crt to verify the gateway certificate."
+fi
+
 log_info "Gateway URL:    $MCP_URL"
 log_info "User:           $(oc whoami)"
 log_info "Agent identity: system:serviceaccount:${AGENT_NS}:${AGENT_SA}"
@@ -65,7 +84,7 @@ log_info "Agent identity: system:serviceaccount:${AGENT_NS}:${AGENT_SA}"
 # Open an MCP session with the given bearer token and echo the session id.
 open_session() {
     local token="$1" response
-    response=$(curl -sk -D "$HEADER_FILE" -X POST "$MCP_URL" \
+    response=$(curl -s "${CURL_TLS[@]}" -D "$HEADER_FILE" -X POST "$MCP_URL" \
         -H "Content-Type: application/json" \
         -H "Accept: application/json, text/event-stream" \
         -H "Authorization: Bearer ${token}" \
@@ -80,7 +99,7 @@ open_session() {
 # Echo the HTTP status code of a tools/call.
 call_tool_code() {
     local token="$1" session="$2" name="$3" args="$4"
-    curl -sk -o /dev/null -w '%{http_code}' -X POST "$MCP_URL" \
+    curl -s "${CURL_TLS[@]}" -o /dev/null -w '%{http_code}' -X POST "$MCP_URL" \
         -H "Content-Type: application/json" \
         -H "Accept: application/json, text/event-stream" \
         -H "mcp-session-id: ${session}" \
@@ -112,7 +131,7 @@ fi
 # ---------------------------------------------------------------- 401
 log_step "Step 1: No token returns 401"
 
-UNAUTH_CODE=$(curl -sk -o /dev/null -w '%{http_code}' -X POST "$MCP_URL" \
+UNAUTH_CODE=$(curl -s "${CURL_TLS[@]}" -o /dev/null -w '%{http_code}' -X POST "$MCP_URL" \
     -H "Content-Type: application/json" \
     -H "Accept: application/json, text/event-stream" \
     -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}')
@@ -141,14 +160,19 @@ if [[ "$USER_SESSION" == INIT_FAILED:* ]]; then
 fi
 log_ok "Session initialized: $USER_SESSION"
 
-TOOLS=$(curl -sk -X POST "$MCP_URL" \
+TOOLS=$(curl -s "${CURL_TLS[@]}" -X POST "$MCP_URL" \
     -H "Content-Type: application/json" \
     -H "Accept: application/json, text/event-stream" \
     -H "mcp-session-id: ${USER_SESSION}" \
     -H "Authorization: Bearer ${USER_TOKEN}" \
     -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}')
-TOOL_COUNT=$(echo "$TOOLS" | jq '.result.tools | length' 2>/dev/null || echo 0)
-log_ok "tools/list returned $TOOL_COUNT tools"
+TOOL_COUNT=$(echo "$TOOLS" | jq -e '.result.tools | arrays | length' 2>/dev/null || echo "")
+if [[ -n "$TOOL_COUNT" && "$TOOL_COUNT" -gt 0 ]]; then
+    log_ok "tools/list returned $TOOL_COUNT tools"
+else
+    fail "tools/list did not return a non-empty result.tools array"
+    log_error "Response: $(echo "$TOOLS" | head -c 300)"
+fi
 
 log_step "Step 3: User calls risk_calculate_dti (bound to mcp-tools-full)"
 CODE=$(call_tool_code "$USER_TOKEN" "$USER_SESSION" "risk_calculate_dti" '{"monthly_income":8000,"monthly_debts":2400}')
@@ -229,8 +253,9 @@ EOF
     if [[ "$allowed" == "$want" ]]; then
         log_ok "SAR use ${server}/${tool} as ${subject} -> $allowed"
     elif [[ "$allowed" == "error" ]]; then
-        log_warn "Could not create a SubjectAccessReview. It needs create access on"
-        log_warn "subjectaccessreviews; as a non-admin use SelfSubjectAccessReview for your own identity."
+        fail "Could not create a SubjectAccessReview for ${server}/${tool}, so RBAC was not verified"
+        log_error "It needs create access on subjectaccessreviews; as a non-admin use"
+        log_error "SelfSubjectAccessReview for your own identity."
     else
         fail "SAR use ${server}/${tool} as ${subject} -> $allowed (expected $want)"
     fi
@@ -246,7 +271,7 @@ if [[ "$RUN_RATE_LIMIT" == "true" ]]; then
 
     GOT_429=false
     for i in $(seq 1 35); do
-        CODE=$(curl -sk -o /dev/null -w '%{http_code}' -X POST "$MCP_URL" \
+        CODE=$(curl -s "${CURL_TLS[@]}" -o /dev/null -w '%{http_code}' -X POST "$MCP_URL" \
             -H "Content-Type: application/json" \
             -H "Accept: application/json, text/event-stream" \
             -H "mcp-session-id: ${USER_SESSION}" \
@@ -261,17 +286,17 @@ if [[ "$RUN_RATE_LIMIT" == "true" ]]; then
     [[ "$GOT_429" == "true" ]] || fail "No 429 after 35 requests - is the RateLimitPolicy Enforced?"
 
     if [[ -n "${SA_TOKEN:-}" && "${SA_SESSION:-}" != INIT_FAILED:* && -n "${SA_SESSION:-}" ]]; then
-        CODE=$(curl -sk -o /dev/null -w '%{http_code}' -X POST "$MCP_URL" \
+        CODE=$(curl -s "${CURL_TLS[@]}" -o /dev/null -w '%{http_code}' -X POST "$MCP_URL" \
             -H "Content-Type: application/json" \
             -H "Accept: application/json, text/event-stream" \
             -H "mcp-session-id: ${SA_SESSION}" \
             -H "Authorization: Bearer ${SA_TOKEN}" \
             -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}')
-        if [[ "$CODE" != "429" ]]; then
-            log_ok "The second identity still has its own budget (got $CODE), so the counter is per-user"
-        else
-            fail "The second identity is also rate limited - the counter is one shared bucket"
-        fi
+        case "$CODE" in
+            200) log_ok "The second identity still has its own budget (200), so the counter is per-user" ;;
+            429) fail "The second identity is also rate limited - the counter is one shared bucket" ;;
+            *)   fail "Isolation check inconclusive: the second identity returned $CODE, expected 200" ;;
+        esac
     fi
 else
     log_info "Skipping the rate limit test. Re-run with --rate-limit to include it."

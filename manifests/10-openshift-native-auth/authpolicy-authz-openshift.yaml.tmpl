@@ -40,6 +40,16 @@
 # No namespace in resourceAttributes, so this is a cluster-scoped review and
 # only ClusterRoleBindings count. A namespaced RoleBinding grants nothing.
 #
+# Scope limit, inherited from the two-listener design and shared with Phase 8:
+# the tool check only fires when the broker has set the tool headers. A caller
+# already inside the cluster could address the "mcps" listener directly with a
+# Host of <server>.mcp.local and no tool header, pass authentication, and skip
+# the SubjectAccessReview. It is not reachable from outside, because the
+# OpenShift Route only matches the public hostname and *.mcp.local does not
+# resolve. If in-cluster callers are part of your threat model, restrict the
+# mcps listener to the broker with a NetworkPolicy or a mesh authorization
+# policy. This guide does not ship one.
+#
 # authorizationGroups passes the groups TokenReview returned, so binding a
 # ClusterRole to an OpenShift Group works without touching this policy. It needs
 # Authorino v0.20.0 or newer (Kuadrant 1.1+); on older builds the field does not
