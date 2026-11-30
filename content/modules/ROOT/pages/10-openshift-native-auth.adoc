@@ -12,9 +12,7 @@ NOTE: This phase is an *alternative* to Phases 6, 7 and 8, not an addition. Gate
 
 === The Short Version
 
-To protect the gateway, Phases 6 to 8 need {rhbk}: a separate login server you install, give a realm, and fill with a list of who may run which tool. That is a lot of machinery to answer two questions.
-
-{ocp-short} already answers both. It knows who everyone is, and it has a permissions system. This phase asks {ocp-short} instead of running a second one.
+Two questions have to be answered on every call, and this phase answers both with the cluster you already run.
 
 [cols="1,2,2", options="header"]
 |===
@@ -47,20 +45,20 @@ mermaid.ink needs base64url, because a / in plain base64 breaks the URL path.
 
 graph TB
     subgraph Caller["Who is calling"]
-        U["A person<br/>token from oc login"]
-        A["An agent pod<br/>its ServiceAccount token"]
+        U["A person<br/>oc login token"]
+        A["An agent pod<br/>ServiceAccount token"]
     end
 
     subgraph GW["MCP Gateway"]
         AN["1. Who are you?<br/>TokenReview"]
-        RL["2. Count this request<br/>30 per minute, per identity"]
-        BR["3. Which tool is this?<br/>server mcp-test/risk-server<br/>tool calculate_dti"]
-        AZ["4. May they use that tool?<br/>SubjectAccessReview"]
+        RL["2. Count the request<br/>30 a minute per identity"]
+        BR["3. Which tool?<br/>server: risk-server<br/>tool: calculate_dti"]
+        AZ["4. May they use it?<br/>SubjectAccessReview"]
     end
 
-    subgraph OCP["OpenShift, already running"]
+    subgraph OCP["OpenShift"]
         API["API server<br/>validates the token"]
-        RB["RBAC<br/>ClusterRole: verb use<br/>on server + tool name"]
+        RB["RBAC<br/>verb use on<br/>server + tool"]
     end
 
     OK["The real MCP server"]
@@ -78,152 +76,12 @@ graph TB
 ////
 
 ++++
-<img src="https://mermaid.ink/svg/Z3JhcGggVEIKICAgIHN1YmdyYXBoIENhbGxlclsiV2hvIGlzIGNhbGxpbmciXQogICAgICAgIFVbIkEgcGVyc29uPGJyLz50b2tlbiBmcm9tIG9jIGxvZ2luIl0KICAgICAgICBBWyJBbiBhZ2VudCBwb2Q8YnIvPml0cyBTZXJ2aWNlQWNjb3VudCB0b2tlbiJdCiAgICBlbmQKCiAgICBzdWJncmFwaCBHV1siTUNQIEdhdGV3YXkiXQogICAgICAgIEFOWyIxLiBXaG8gYXJlIHlvdT88YnIvPlRva2VuUmV2aWV3Il0KICAgICAgICBSTFsiMi4gQ291bnQgdGhpcyByZXF1ZXN0PGJyLz4zMCBwZXIgbWludXRlLCBwZXIgaWRlbnRpdHkiXQogICAgICAgIEJSWyIzLiBXaGljaCB0b29sIGlzIHRoaXM_PGJyLz5zZXJ2ZXIgbWNwLXRlc3Qvcmlzay1zZXJ2ZXI8YnIvPnRvb2wgY2FsY3VsYXRlX2R0aSJdCiAgICAgICAgQVpbIjQuIE1heSB0aGV5IHVzZSB0aGF0IHRvb2w_PGJyLz5TdWJqZWN0QWNjZXNzUmV2aWV3Il0KICAgIGVuZAoKICAgIHN1YmdyYXBoIE9DUFsiT3BlblNoaWZ0LCBhbHJlYWR5IHJ1bm5pbmciXQogICAgICAgIEFQSVsiQVBJIHNlcnZlcjxici8-dmFsaWRhdGVzIHRoZSB0b2tlbiJdCiAgICAgICAgUkJbIlJCQUM8YnIvPkNsdXN0ZXJSb2xlOiB2ZXJiIHVzZTxici8-b24gc2VydmVyICsgdG9vbCBuYW1lIl0KICAgIGVuZAoKICAgIE9LWyJUaGUgcmVhbCBNQ1Agc2VydmVyIl0KICAgIE5PWyI0MDMgRm9yYmlkZGVuIl0KCiAgICBVIC0tPiBBTgogICAgQSAtLT4gQU4KICAgIEFOIDwtLT4gQVBJCiAgICBBTiAtLT4gUkwKICAgIFJMIC0tPiBCUgogICAgQlIgLS0-IEFaCiAgICBBWiA8LS0-IFJCCiAgICBBWiAtLT58YWxsb3dlZHwgT0sKICAgIEFaIC0tPnxkZW5pZWR8IE5PCg==" alt="A request entering the MCP Gateway, authenticated with TokenReview and authorized with SubjectAccessReview against OpenShift RBAC" style="max-width:100%;height:auto">
+<img src="https://mermaid.ink/svg/Z3JhcGggVEIKICAgIHN1YmdyYXBoIENhbGxlclsiV2hvIGlzIGNhbGxpbmciXQogICAgICAgIFVbIkEgcGVyc29uPGJyLz5vYyBsb2dpbiB0b2tlbiJdCiAgICAgICAgQVsiQW4gYWdlbnQgcG9kPGJyLz5TZXJ2aWNlQWNjb3VudCB0b2tlbiJdCiAgICBlbmQKCiAgICBzdWJncmFwaCBHV1siTUNQIEdhdGV3YXkiXQogICAgICAgIEFOWyIxLiBXaG8gYXJlIHlvdT88YnIvPlRva2VuUmV2aWV3Il0KICAgICAgICBSTFsiMi4gQ291bnQgdGhlIHJlcXVlc3Q8YnIvPjMwIGEgbWludXRlIHBlciBpZGVudGl0eSJdCiAgICAgICAgQlJbIjMuIFdoaWNoIHRvb2w_PGJyLz5zZXJ2ZXI6IHJpc2stc2VydmVyPGJyLz50b29sOiBjYWxjdWxhdGVfZHRpIl0KICAgICAgICBBWlsiNC4gTWF5IHRoZXkgdXNlIGl0Pzxici8-U3ViamVjdEFjY2Vzc1JldmlldyJdCiAgICBlbmQKCiAgICBzdWJncmFwaCBPQ1BbIk9wZW5TaGlmdCJdCiAgICAgICAgQVBJWyJBUEkgc2VydmVyPGJyLz52YWxpZGF0ZXMgdGhlIHRva2VuIl0KICAgICAgICBSQlsiUkJBQzxici8-dmVyYiB1c2Ugb248YnIvPnNlcnZlciArIHRvb2wiXQogICAgZW5kCgogICAgT0tbIlRoZSByZWFsIE1DUCBzZXJ2ZXIiXQogICAgTk9bIjQwMyBGb3JiaWRkZW4iXQoKICAgIFUgLS0-IEFOCiAgICBBIC0tPiBBTgogICAgQU4gPC0tPiBBUEkKICAgIEFOIC0tPiBSTAogICAgUkwgLS0-IEJSCiAgICBCUiAtLT4gQVoKICAgIEFaIDwtLT4gUkIKICAgIEFaIC0tPnxhbGxvd2VkfCBPSwogICAgQVogLS0-fGRlbmllZHwgTk8K" alt="A request entering the MCP Gateway, authenticated with TokenReview and authorized with SubjectAccessReview against OpenShift RBAC" style="max-width:100%;height:auto">
 ++++
 
 Reading it top to bottom: you present a token you already have, the gateway asks {ocp-short} whether the token is valid, counts the request against your per-minute budget, works out which tool you are asking for, and then asks {ocp-short} RBAC whether you may use that tool. Allowed calls reach the real MCP server. Denied calls get a `403`.
 
 NOTE: The diagram draws the gateway as one box on purpose. Steps 1 and 2 actually run on the public `mcp` listener and step 4 on the internal `mcps` listener, which is why this phase attaches two AuthPolicies rather than one. <<_the_same_two_listener_split,The Same Two-Listener Split>> below has the real shape.
-
-=== What Replaces What
-
-[cols="1,2,2", options="header"]
-|===
-| | Phases 6-8 ({rhbk}) | This phase ({ocp-short})
-
-| Identity provider
-| {rhbk} realm `mcp`, deployed and imported in Phase 6
-| The cluster itself. Nothing to deploy
-
-| Token
-| JWT signed by the realm
-| `oc whoami -t` for a user, `oc create token` for a workload
-
-| Authentication rule
-| `jwt` with `issuerUrl`
-| `kubernetesTokenReview` with `audiences`
-
-| Tool permissions live in
-| Keycloak client roles, one client per MCP server
-| ClusterRoles, `verb: use` on the server and tool
-
-| Authorization rule
-| `patternMatching` CEL over `auth.identity.resource_access`
-| `kubernetesSubjectAccessReview`
-
-| Granting a user a tool
-| Edit the realm import, re-import, get a new token
-| `oc adm policy add-cluster-role-to-user`
-
-| Full OAuth 2.1 browser flow
-| Yes
-| Partly, see <<oauth-openshift>>
-|===
-
-=== Why TokenReview and Not JWT
-
-An {ocp-short} OAuth access token looks like this:
-
-[source]
-----
-sha256~REDACTED-THIS-IS-NOT-A-REAL-TOKEN
-----
-
-It is opaque. No header, no claims, no signature. There is nothing for a `jwt` authentication rule to validate, and nothing to read a `sub` or a `resource_access` claim out of. The only component in the cluster that can resolve such a token is the API server.
-
-That is what `kubernetesTokenReview` does: it hands the token to the API server and uses the answer as the identity. One fact, three consequences that shape this whole phase:
-
-* Authentication must be `kubernetesTokenReview`, not `jwt`.
-* Authorization cannot read claims, so it asks RBAC instead of evaluating a CEL expression over a token.
-* Rate limiting cannot count on `x-mcp-verified-sub`, because the router fills that header from a verified JWT's `sub` claim.
-
-TIP: If your cluster uses external OIDC instead of the built-in OAuth server ({ocp-short} 4.19+, the `Authentication` CR with `type: OIDC`), tokens are real JWTs again and xref:07-authentication.adoc[Phase 7] applies as written. You only need this phase for the built-in OAuth server and for ServiceAccount tokens.
-
-=== The Same Two-Listener Split
-
-The architecture is identical to xref:08-authorization.adoc[Phase 8], because it is a property of the gateway and not of the identity mechanism: the broker sets `x-mcp-toolname`, `x-mcp-servername` and `x-mcp-method` only when it forwards to the internal `mcps` listener, so tool-level decisions can only be made there.
-
-[cols="1,1,2", options="header"]
-|===
-| AuthPolicy | Listener | Purpose
-
-| `mcp-auth-policy-openshift`
-| `mcp` (public)
-| TokenReview on every incoming request
-
-| `mcp-authz-policy-openshift`
-| `mcps` (internal)
-| SubjectAccessReview per tool call
-|===
-
-=== How Tools Map onto RBAC
-
-Every `tools/call` becomes one SubjectAccessReview:
-
-[cols="1,2,2", options="header"]
-|===
-| Attribute | Built from | Example
-
-| `group`
-| fixed
-| `mcp.kuadrant.io`
-
-| `resource`
-| `request.headers['x-mcp-servername']`
-| `mcp-test/risk-server`
-
-| `name`
-| `request.headers['x-mcp-toolname']`
-| `calculate_dti`
-
-| `verb`
-| fixed
-| `use`
-|===
-
-A ClusterRole answers it:
-
-[source,yaml]
-----
-rules:
-  - apiGroups:     [mcp.kuadrant.io]
-    resources:     ["mcp-test/risk-server"]
-    resourceNames: ["calculate_dti"]   # omit this line to grant every tool
-    verbs:         [use]
-----
-
-IMPORTANT: `x-mcp-toolname` carries the *unprefixed* tool name. The router strips the registration prefix before setting the header, so a client calling `risk_calculate_dti` produces the name `calculate_dti`. Using the prefixed name in `resourceNames` denies every call, and the denial looks exactly like a missing binding. The Phase 6 realm import carries the same warning for its Keycloak role names.
-
-Two more things about those values:
-
-* `x-mcp-servername` is `<namespace>/<MCPServerRegistration name>`, slash included. Kubernetes RBAC joins a request's resource and subresource back into one string before comparing, so a rule listing the whole `mcp-test/risk-server` matches exactly.
-* There is no `namespace` attribute, so the review is cluster-scoped and only *ClusterRoleBindings* count. A namespaced RoleBinding to the same ClusterRole grants nothing.
-
-Keeping the server in `resources` and the tool in `resourceNames` is deliberate. RBAC has no wildcard for resource names, so "every tool on this server" is only expressible by leaving `resourceNames` out, which would be impossible if the tool name lived in `resources`.
-
-[#scope]
-=== What This Protects, and What It Does Not
-
-Tool authorization here governs *clients of the gateway*. It is not a containment boundary against workloads already running in the cluster, and the reason is worth stating because the obvious mitigation does not work.
-
-The tool check only fires when the broker has set the tool headers, so a caller that reaches the internal `mcps` listener directly, with no tool header, skips the SubjectAccessReview. Measured from a pod in `mcp-test` on {rhcl} 1.4:
-
-[cols="2,1", options="header"]
-|===
-| Request from inside the cluster, no token at all | Result
-
-| `POST mcp-gateway-istio.mcp-gateway.svc:8080/mcp` with `Host: test-server1.mcp.local`
-| `401`
-
-| `POST test-server1.mcp-test.svc:8080/mcp`, straight to the backend
-| `200`
-|===
-
-The `mcps` listener still demands a valid token. The backend MCP server answers an unauthenticated in-cluster request directly. So restricting `mcps` buys nothing on its own, because the easier path skips the gateway completely and needs no credentials.
-
-Closing that means NetworkPolicies on the backend Services from xref:04-register-mcp-servers.adoc[Phase 4], so only the gateway can reach them. That is a property of how the servers are deployed rather than of this policy, and this guide does not ship them.
-
-NOTE: None of this is reachable from outside the cluster. The {ocp-short} Route only matches the public hostname, and `*.mcp.local` does not resolve. The same scope limit applies to xref:08-authorization.adoc[Phase 8], which uses the identical two-listener split.
 
 == Prerequisites
 
@@ -866,6 +724,150 @@ oc logs -n mcp-gateway deployment/authorino --tail=20
 ----
 
 Look for `authorized: false` and `PERMISSION_DENIED` to confirm authorization is doing the blocking, and for the SubjectAccessReview attributes to confirm what was asked.
+
+== How It Works
+
+The reference half of this phase. None of it is needed to follow the steps above, but it is what you want when something behaves unexpectedly or when you are deciding whether this track fits.
+
+=== What Replaces What
+
+[cols="1,2,2", options="header"]
+|===
+| | Phases 6-8 ({rhbk}) | This phase ({ocp-short})
+
+| Identity provider
+| {rhbk} realm `mcp`, deployed and imported in Phase 6
+| The cluster itself. Nothing to deploy
+
+| Token
+| JWT signed by the realm
+| `oc whoami -t` for a user, `oc create token` for a workload
+
+| Authentication rule
+| `jwt` with `issuerUrl`
+| `kubernetesTokenReview` with `audiences`
+
+| Tool permissions live in
+| Keycloak client roles, one client per MCP server
+| ClusterRoles, `verb: use` on the server and tool
+
+| Authorization rule
+| `patternMatching` CEL over `auth.identity.resource_access`
+| `kubernetesSubjectAccessReview`
+
+| Granting a user a tool
+| Edit the realm import, re-import, get a new token
+| `oc adm policy add-cluster-role-to-user`
+
+| Full OAuth 2.1 browser flow
+| Yes
+| Partly, see <<oauth-openshift>>
+|===
+
+=== Why TokenReview and Not JWT
+
+An {ocp-short} OAuth access token looks like this:
+
+[source]
+----
+sha256~REDACTED-THIS-IS-NOT-A-REAL-TOKEN
+----
+
+It is opaque. No header, no claims, no signature. There is nothing for a `jwt` authentication rule to validate, and nothing to read a `sub` or a `resource_access` claim out of. The only component in the cluster that can resolve such a token is the API server.
+
+That is what `kubernetesTokenReview` does: it hands the token to the API server and uses the answer as the identity. One fact, three consequences that shape this whole phase:
+
+* Authentication must be `kubernetesTokenReview`, not `jwt`.
+* Authorization cannot read claims, so it asks RBAC instead of evaluating a CEL expression over a token.
+* Rate limiting cannot count on `x-mcp-verified-sub`, because the router fills that header from a verified JWT's `sub` claim.
+
+TIP: If your cluster uses external OIDC instead of the built-in OAuth server ({ocp-short} 4.19+, the `Authentication` CR with `type: OIDC`), tokens are real JWTs again and xref:07-authentication.adoc[Phase 7] applies as written. You only need this phase for the built-in OAuth server and for ServiceAccount tokens.
+
+=== The Same Two-Listener Split
+
+The architecture is identical to xref:08-authorization.adoc[Phase 8], because it is a property of the gateway and not of the identity mechanism: the broker sets `x-mcp-toolname`, `x-mcp-servername` and `x-mcp-method` only when it forwards to the internal `mcps` listener, so tool-level decisions can only be made there.
+
+[cols="1,1,2", options="header"]
+|===
+| AuthPolicy | Listener | Purpose
+
+| `mcp-auth-policy-openshift`
+| `mcp` (public)
+| TokenReview on every incoming request
+
+| `mcp-authz-policy-openshift`
+| `mcps` (internal)
+| SubjectAccessReview per tool call
+|===
+
+=== How Tools Map onto RBAC
+
+Every `tools/call` becomes one SubjectAccessReview:
+
+[cols="1,2,2", options="header"]
+|===
+| Attribute | Built from | Example
+
+| `group`
+| fixed
+| `mcp.kuadrant.io`
+
+| `resource`
+| `request.headers['x-mcp-servername']`
+| `mcp-test/risk-server`
+
+| `name`
+| `request.headers['x-mcp-toolname']`
+| `calculate_dti`
+
+| `verb`
+| fixed
+| `use`
+|===
+
+A ClusterRole answers it:
+
+[source,yaml]
+----
+rules:
+  - apiGroups:     [mcp.kuadrant.io]
+    resources:     ["mcp-test/risk-server"]
+    resourceNames: ["calculate_dti"]   # omit this line to grant every tool
+    verbs:         [use]
+----
+
+IMPORTANT: `x-mcp-toolname` carries the *unprefixed* tool name. The router strips the registration prefix before setting the header, so a client calling `risk_calculate_dti` produces the name `calculate_dti`. Using the prefixed name in `resourceNames` denies every call, and the denial looks exactly like a missing binding. The Phase 6 realm import carries the same warning for its Keycloak role names.
+
+Two more things about those values:
+
+* `x-mcp-servername` is `<namespace>/<MCPServerRegistration name>`, slash included. Kubernetes RBAC joins a request's resource and subresource back into one string before comparing, so a rule listing the whole `mcp-test/risk-server` matches exactly.
+* There is no `namespace` attribute, so the review is cluster-scoped and only *ClusterRoleBindings* count. A namespaced RoleBinding to the same ClusterRole grants nothing.
+
+Keeping the server in `resources` and the tool in `resourceNames` is deliberate. RBAC has no wildcard for resource names, so "every tool on this server" is only expressible by leaving `resourceNames` out, which would be impossible if the tool name lived in `resources`.
+
+[#scope]
+=== What This Protects, and What It Does Not
+
+Tool authorization here governs *clients of the gateway*. It is not a containment boundary against workloads already running in the cluster, and the reason is worth stating because the obvious mitigation does not work.
+
+The tool check only fires when the broker has set the tool headers, so a caller that reaches the internal `mcps` listener directly, with no tool header, skips the SubjectAccessReview. Measured from a pod in `mcp-test` on {rhcl} 1.4:
+
+[cols="2,1", options="header"]
+|===
+| Request from inside the cluster, no token at all | Result
+
+| `POST mcp-gateway-istio.mcp-gateway.svc:8080/mcp` with `Host: test-server1.mcp.local`
+| `401`
+
+| `POST test-server1.mcp-test.svc:8080/mcp`, straight to the backend
+| `200`
+|===
+
+The `mcps` listener still demands a valid token. The backend MCP server answers an unauthenticated in-cluster request directly. So restricting `mcps` buys nothing on its own, because the easier path skips the gateway completely and needs no credentials.
+
+Closing that means NetworkPolicies on the backend Services from xref:04-register-mcp-servers.adoc[Phase 4], so only the gateway can reach them. That is a property of how the servers are deployed rather than of this policy, and this guide does not ship them.
+
+NOTE: None of this is reachable from outside the cluster. The {ocp-short} Route only matches the public hostname, and `*.mcp.local` does not resolve. The same scope limit applies to xref:08-authorization.adoc[Phase 8], which uses the identical two-listener split.
 
 == Appendix
 
