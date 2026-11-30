@@ -40,15 +40,29 @@
 # No namespace in resourceAttributes, so this is a cluster-scoped review and
 # only ClusterRoleBindings count. A namespaced RoleBinding grants nothing.
 #
-# Scope limit, inherited from the two-listener design and shared with Phase 8:
-# the tool check only fires when the broker has set the tool headers. A caller
-# already inside the cluster could address the "mcps" listener directly with a
-# Host of <server>.mcp.local and no tool header, pass authentication, and skip
-# the SubjectAccessReview. It is not reachable from outside, because the
-# OpenShift Route only matches the public hostname and *.mcp.local does not
-# resolve. If in-cluster callers are part of your threat model, restrict the
-# mcps listener to the broker with a NetworkPolicy or a mesh authorization
-# policy. This guide does not ship one.
+# Scope limit, inherited from the two-listener design and shared with Phase 8.
+# This control governs clients of the gateway. It is not a containment boundary
+# against workloads already running in the cluster, and it is worth being
+# precise about why, because the obvious mitigation does not work.
+#
+# The tool check only fires when the broker has set the tool headers, so a
+# caller that reaches the "mcps" listener directly with no tool header skips the
+# SubjectAccessReview. Measured on RHCL 1.4 from a pod in mcp-test:
+#
+#   POST mcp-gateway-istio.mcp-gateway.svc:8080/mcp
+#        Host: test-server1.mcp.local, no token          -> 401
+#   POST test-server1.mcp-test.svc:8080/mcp, no token     -> 200
+#
+# So the mcps listener still demands a valid token, while the backend MCP
+# server answers an unauthenticated in-cluster request directly. Locking down
+# mcps alone therefore buys nothing: the easier path skips the gateway
+# completely and needs no credentials at all.
+#
+# Closing this means NetworkPolicies on the backend Services from Phase 4, so
+# that only the gateway can reach them. That is a property of how the servers
+# are deployed, not of this policy, and this guide does not ship them. None of
+# it is reachable from outside the cluster: the OpenShift Route only matches the
+# public hostname and *.mcp.local does not resolve.
 #
 # authorizationGroups passes the groups TokenReview returned, so binding a
 # ClusterRole to an OpenShift Group works without touching this policy. It needs

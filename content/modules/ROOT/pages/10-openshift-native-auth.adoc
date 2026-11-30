@@ -126,6 +126,30 @@ Two more things about those values:
 
 Keeping the server in `resources` and the tool in `resourceNames` is deliberate. RBAC has no wildcard for resource names, so "every tool on this server" is only expressible by leaving `resourceNames` out, which would be impossible if the tool name lived in `resources`.
 
+[#scope]
+=== What This Protects, and What It Does Not
+
+Tool authorization here governs *clients of the gateway*. It is not a containment boundary against workloads already running in the cluster, and the reason is worth stating because the obvious mitigation does not work.
+
+The tool check only fires when the broker has set the tool headers, so a caller that reaches the internal `mcps` listener directly, with no tool header, skips the SubjectAccessReview. Measured from a pod in `mcp-test` on {rhcl} 1.4:
+
+[cols="2,1", options="header"]
+|===
+| Request from inside the cluster, no token at all | Result
+
+| `POST mcp-gateway-istio.mcp-gateway.svc:8080/mcp` with `Host: test-server1.mcp.local`
+| `401`
+
+| `POST test-server1.mcp-test.svc:8080/mcp`, straight to the backend
+| `200`
+|===
+
+The `mcps` listener still demands a valid token. The backend MCP server answers an unauthenticated in-cluster request directly. So restricting `mcps` buys nothing on its own, because the easier path skips the gateway completely and needs no credentials.
+
+Closing that means NetworkPolicies on the backend Services from xref:04-register-mcp-servers.adoc[Phase 4], so only the gateway can reach them. That is a property of how the servers are deployed rather than of this policy, and this guide does not ship them.
+
+NOTE: None of this is reachable from outside the cluster. The {ocp-short} Route only matches the public hostname, and `*.mcp.local` does not resolve. The same scope limit applies to xref:08-authorization.adoc[Phase 8], which uses the identical two-listener split.
+
 == Prerequisites
 
 * Phases 1 to 5 complete, with a working `tools/call` (xref:05-verification.adoc[Phase 5])
