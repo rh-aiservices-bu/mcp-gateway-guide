@@ -593,7 +593,14 @@ curl -sk -o /dev/null -w '%{http_code}\n' "https://${OAUTH_HOST}/.well-known/oau
 oc get --raw '/.well-known/oauth-authorization-server' | jq -r '.issuer, has("registration_endpoint")'
 ```
 
-- PASS if the protected-resource endpoint returns 200 without a token (proves the `!request.path.contains('/.well-known')` predicate works)
+- PASS if the protected-resource endpoint returns 200 without a token (proves the `!request.url_path.contains('/.well-known')` predicate works)
+- Also assert the bypass is closed: `POST /mcp?probe=/.well-known` with no token MUST return 401. With `request.path` instead of `request.url_path` the query string matches the exclusion, the whole AuthPolicy is skipped, and an unauthenticated caller gets a session and can list every tool. FAIL on anything other than 401:
+
+```bash
+curl -sk -o /dev/null -w '%{http_code}\n' -X POST "https://mcp.${CLUSTER_DOMAIN}/mcp?probe=/.well-known" \
+  -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"p","version":"1"}}}'
+```
 - PASS if `authorization_servers` points at the oauth-openshift route
 - PASS if the issuer host returns 404 and the kube-apiserver returns the document, with `issuer` equal to the oauth-openshift route URL. This is the RFC 8414 mismatch the page documents
 - PASS if `registration_endpoint` is `false` (no DCR)

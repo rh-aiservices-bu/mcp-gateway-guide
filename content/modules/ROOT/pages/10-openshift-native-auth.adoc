@@ -175,15 +175,17 @@ oc apply -f manifests/07-authentication/kuadrant.yaml
 oc wait kuadrant/kuadrant -n mcp-gateway --for=condition=Ready --timeout=120s
 ----
 
-Restart the gateway proxy so it picks up the Kuadrant WASM plugin, exactly as xref:07-authentication.adoc[Phase 7] does. A proxy that started before the plugin was available can fail the first fetch and then block all traffic:
+Restart the gateway proxy so it picks up the Kuadrant WASM plugin, as xref:07-authentication.adoc[Phase 7] also does. A proxy that started before the plugin was available can fail the first fetch and then block all traffic. Search every namespace by label, because which namespace holds the proxy is decided by the GatewayClass:
 
 [source,bash]
 ----
-GATEWAY_DEPLOY=$(oc get deploy -n mcp-gateway \
-  -l gateway.networking.k8s.io/gateway-name=mcp-gateway -o name | head -1)
+GW_DEPLOY_NS=$(oc get deploy -A -l gateway.networking.k8s.io/gateway-name=mcp-gateway \
+  -o jsonpath='{.items[0].metadata.namespace}')
+GW_DEPLOY_NAME=$(oc get deploy -A -l gateway.networking.k8s.io/gateway-name=mcp-gateway \
+  -o jsonpath='{.items[0].metadata.name}')
 
-oc rollout restart "$GATEWAY_DEPLOY" -n mcp-gateway
-oc rollout status "$GATEWAY_DEPLOY" -n mcp-gateway --timeout=120s
+oc rollout restart deployment/"$GW_DEPLOY_NAME" -n "$GW_DEPLOY_NS"
+oc rollout status deployment/"$GW_DEPLOY_NAME" -n "$GW_DEPLOY_NS" --timeout=120s
 ----
 
 NOTE: Creating the Kuadrant CR is also what makes Kuadrant deploy the Authorino instance. That is why it comes before the Authorino permission check below: on a fresh install there is no Authorino deployment to look at until this step has run.
@@ -334,13 +336,22 @@ Granting one more tool later needs no policy change and no new token:
 
 [source,bash]
 ----
-oc create clusterrole mcp-tools-ltv \
-  --verb=use \
-  --resource="mcp-test/risk-server.mcp.kuadrant.io" \
-  --resource-name=calculate_ltv
+oc apply -f - <<'EOF'
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: mcp-tools-ltv
+rules:
+  - apiGroups: [mcp.kuadrant.io]
+    resources: ["mcp-test/risk-server"]
+    resourceNames: ["calculate_ltv"]
+    verbs: [use]
+EOF
 
 oc adm policy add-cluster-role-to-user mcp-tools-ltv alice
 ----
+
+NOTE: Write the ClusterRole as YAML. `oc create clusterrole --resource="mcp-test/risk-server.mcp.kuadrant.io"` fails with `can not perform 'use' on 'mcp-test' in group ''`, because `oc` reads the slash as a resource/subresource separator and then drops the API group. It is the same CLI limitation as `oc auth can-i`, described under <<_ask_rbac_directly>>.
 
 === Step 8: Per-User Rate Limiting
 
@@ -428,10 +439,12 @@ curl -sk -D /tmp/h -X POST "https://${MCP_HOSTNAME}/mcp" \
   -H "Accept: application/json, text/event-stream" \
   -H "Authorization: Bearer ${TOKEN}" \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"1.0"}}}' \
-  | grep '^data: ' | sed 's/^data: //' | jq '.result.serverInfo'
+  | jq '.result.serverInfo'
 
 export SESSION=$(grep -i 'mcp-session-id:' /tmp/h | cut -d' ' -f2 | tr -d '\r')
 ----
+
+NOTE: `initialize` answers with plain `application/json`, so pipe it straight into `jq`. `tools/call` answers with an SSE stream (`event: message` then `data: {...}`), which is why the tool calls below strip the `data: ` prefix first.
 
 Then a tool your user is allowed to call:
 
@@ -587,9 +600,9 @@ spec:
 EOF
 ----
 
-NOTE: `oc auth can-i create tokenreviews...` in Step 2 prints `Warning: resource 'tokenreviews' is not namespace scoped` before its answer. That warning goes to stderr and is harmless.
+NOTE: `oc auth can-i create tokenreviews...` in Step 3 prints `Warning: resource 'tokenreviews' is not namespace scoped` before its answer. That warning goes to stderr and is harmless.
 
-IMPORTANT: `oc auth can-i` cannot express this query, so do not reach for it here. Its two-argument form is `VERB TYPE/NAME`, so the slash in `mcp-test/risk-server` is taken as the resource-name separator rather than a subresource, and for a resource the RESTMapper cannot resolve it silently drops the API group - which can never match `apiGroups: [mcp.kuadrant.io]`. A raw review is the only way to send these exact attributes. `oc auth can-i` is still the right tool for the Step 2 permission checks, because `tokenreviews` and `subjectaccessreviews` are registered resources.
+IMPORTANT: `oc auth can-i` cannot express this query, so do not reach for it here. Its two-argument form is `VERB TYPE/NAME`, so the slash in `mcp-test/risk-server` is taken as the resource-name separator rather than a subresource, and for a resource the RESTMapper cannot resolve it silently drops the API group - which can never match `apiGroups: [mcp.kuadrant.io]`. A raw review is the only way to send these exact attributes. `oc auth can-i` is still the right tool for the Step 3 permission checks, because `tokenreviews` and `subjectaccessreviews` are registered resources.
 
 === Rate Limit Returns 429
 
@@ -670,7 +683,7 @@ TIP: For a client that needs the full, spec-compliant OAuth 2.1 experience inclu
 
 In order of likelihood:
 
-. Authorino cannot create TokenReviews. Confirm with `oc logs -n mcp-gateway deployment/authorino --tail=50 | grep -i tokenreview` and re-check Step 2.
+. Authorino cannot create TokenReviews. Confirm with `oc logs -n mcp-gateway deployment/authorino --tail=50 | grep -i tokenreview` and re-check Step 3.
 . The audience does not match the cluster's `--api-audiences`.
 . The token expired. `oc whoami -t` tokens are short-lived on some clusters; mint a fresh one.
 
@@ -761,7 +774,7 @@ Look for `authorized: false` and `PERMISSION_DENIED` to confirm authorization is
 [source]
 ----
 manifests/10-openshift-native-auth/
-  authorino-auth-delegator.yaml.tmpl             <-- Step 2, TokenReview and SAR access
+  authorino-auth-delegator.yaml.tmpl             <-- Step 3, fallback TokenReview/SAR access
   mcpgatewayextension-oauth-openshift.yaml.tmpl  <-- Step 4, OAuth metadata
   authpolicy-authn-openshift.yaml.tmpl           <-- Step 5, mcp listener
   authpolicy-authz-openshift.yaml.tmpl           <-- Step 6, mcps listener

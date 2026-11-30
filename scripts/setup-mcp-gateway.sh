@@ -460,14 +460,20 @@ phase_10() {
 
     # Restart the gateway proxy so it fetches the Kuadrant WASM plugin. A proxy
     # that came up before the plugin was available can fail the first fetch and
-    # then block all traffic. Same step as phase_7.
+    # then block all traffic. The Phase 7 page documents the same restart.
+    #
+    # Search all namespaces by label: which namespace holds the proxy is decided
+    # by the GatewayClass, so it is mcp-gateway on Track A (istio) but can be
+    # elsewhere on Track B. A lookup pinned to one namespace silently finds
+    # nothing on the other track and skips the reload.
     log_step "Restarting the gateway proxy to load the Kuadrant WASM plugin"
-    GATEWAY_DEPLOY=$(oc get deploy -n ${MCP_NS} -l gateway.networking.k8s.io/gateway-name=mcp-gateway -o name 2>/dev/null | head -1)
-    if [[ -n "$GATEWAY_DEPLOY" ]]; then
-        run "oc rollout restart ${GATEWAY_DEPLOY} -n ${MCP_NS}"
-        run "oc rollout status ${GATEWAY_DEPLOY} -n ${MCP_NS} --timeout=120s"
+    GW_DEPLOY_NS=$(oc get deploy -A -l gateway.networking.k8s.io/gateway-name=mcp-gateway -o jsonpath='{.items[0].metadata.namespace}' 2>/dev/null)
+    GW_DEPLOY_NAME=$(oc get deploy -A -l gateway.networking.k8s.io/gateway-name=mcp-gateway -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
+    if [[ -n "$GW_DEPLOY_NS" && -n "$GW_DEPLOY_NAME" ]]; then
+        run "oc rollout restart deployment/${GW_DEPLOY_NAME} -n ${GW_DEPLOY_NS}"
+        run "oc rollout status deployment/${GW_DEPLOY_NAME} -n ${GW_DEPLOY_NS} --timeout=120s"
     else
-        log_warn "Could not find the gateway proxy Deployment in ${MCP_NS}"
+        log_warn "Could not find a gateway proxy Deployment in any namespace"
     fi
 
     # Creating the Kuadrant CR above is what makes Kuadrant deploy Authorino, so

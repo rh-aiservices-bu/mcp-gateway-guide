@@ -93,7 +93,10 @@ open_session() {
         echo "INIT_FAILED:${response}"
         return 0
     fi
-    grep -i "mcp-session-id:" "$HEADER_FILE" | cut -d' ' -f2 | tr -d '\r'
+    # || true: this pipeline is the function's last command, and without it a
+    # response with no session header returns non-zero and set -e kills the
+    # whole script inside the command substitution, with no message.
+    grep -i "mcp-session-id:" "$HEADER_FILE" | cut -d' ' -f2 | tr -d '\r' || true
 }
 
 # Echo the HTTP status code of a tools/call.
@@ -140,6 +143,29 @@ if [[ "$UNAUTH_CODE" == "401" ]]; then
     log_ok "Unauthenticated request returns 401"
 else
     fail "Unauthenticated request returned $UNAUTH_CODE (expected 401)"
+fi
+
+# Regression test. The /.well-known exclusion used to be written against
+# request.path, which includes the query string, so this URL matched the
+# exclusion, skipped the whole AuthPolicy and returned a usable session to an
+# unauthenticated caller. Both policies now use request.url_path.
+BYPASS_CODE=$(curl -s "${CURL_TLS[@]}" -o /dev/null -w '%{http_code}' -X POST "${MCP_URL}?probe=/.well-known" \
+    -H "Content-Type: application/json" \
+    -H "Accept: application/json, text/event-stream" \
+    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"bypass-probe","version":"1.0.0"}}}')
+
+if [[ "$BYPASS_CODE" == "401" ]]; then
+    log_ok "Query-string bypass is closed (/mcp?probe=/.well-known returns 401)"
+else
+    fail "Query-string bypass is OPEN: /mcp?probe=/.well-known returned $BYPASS_CODE (expected 401)"
+    log_error "The /.well-known predicate must use request.url_path, not request.path."
+fi
+
+DISCOVERY_CODE=$(curl -s "${CURL_TLS[@]}" -o /dev/null -w '%{http_code}' "https://${MCP_HOSTNAME}/.well-known/oauth-protected-resource")
+if [[ "$DISCOVERY_CODE" == "200" ]]; then
+    log_ok "Real discovery is still public (200)"
+else
+    fail "Discovery returned $DISCOVERY_CODE (expected 200); clients cannot find the auth server"
 fi
 
 # ---------------------------------------------------------------- user token
@@ -190,7 +216,7 @@ fi
 log_step "Step 4: ServiceAccount token (restricted to test-server1/greet)"
 
 if ! SA_TOKEN=$(oc create token "$AGENT_SA" -n "$AGENT_NS" --audience="$AUDIENCE" 2>/dev/null); then
-    fail "Could not mint a token for ${AGENT_NS}/${AGENT_SA}. Was Phase 10 Step 6 applied?"
+    fail "Could not mint a token for ${AGENT_NS}/${AGENT_SA}. Was Phase 10 Step 7 applied?"
     SA_TOKEN=""
 fi
 
@@ -260,6 +286,10 @@ EOF
         fail "SAR use ${server}/${tool} as ${subject} -> $allowed (expected $want)"
     fi
 }
+
+log_info "These reviews pass only a user, so they check direct user and ServiceAccount"
+log_info "bindings. A tool granted through a Group binding shows here as 'no' while the"
+log_info "gateway correctly allows it, because the policy also passes authorizationGroups."
 
 check_sar "$(oc whoami)" "mcp-test/risk-server" "calculate_dti" "yes"
 check_sar "system:serviceaccount:${AGENT_NS}:${AGENT_SA}" "mcp-test/test-server1" "greet" "yes"
