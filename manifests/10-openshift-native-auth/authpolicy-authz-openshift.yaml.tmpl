@@ -119,7 +119,7 @@ spec:
         # parse, and the shim panics in send_reply.rs. The filter then sends no
         # response at all: the request hangs until the OpenShift Route gives up
         # and the client sees 504 Gateway Time-out instead of 403. Verified on
-        # RHCL 1.4 / operator v0.7.1.
+        # RHCL 1.4 / operator v0.7.1. Tracked as CONNLINK-2134.
         body:
           value: |
             {

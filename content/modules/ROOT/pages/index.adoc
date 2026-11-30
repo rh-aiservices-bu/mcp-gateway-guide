@@ -209,6 +209,9 @@ Findings from field deployments and E2E testing on fresh OCP 4.21 clusters. Each
 
 | link:https://redhat.atlassian.net/browse/CONNLINK-1976[CONNLINK-1976^]
 | Authorino operator recreates the authorization Service and drops the serving-cert annotation. Breaks OpenShift AI MaaS on 1.5 (link:https://redhat.atlassian.net/browse/RHOAIENG-103136[RHOAIENG-103136^]). xref:rhcl-15.adoc[RHCL 1.5]
+
+| link:https://redhat.atlassian.net/browse/CONNLINK-2134[CONNLINK-2134^]
+| An apostrophe in any `AuthPolicy` response body panics the Kuadrant WASM shim, so the reply is never sent and a `403` arrives as a 30 second hang and an HTML `504`. xref:10-openshift-native-auth.adoc#_a_denied_tool_hangs_for_30_seconds_and_returns_504[Phase 10]
 |===
 
 Upstream tracking for the documentation items: link:https://github.com/Kuadrant/mcp-gateway/issues/1622[mcp-gateway#1622] (bugs) and link:https://github.com/Kuadrant/mcp-gateway/issues/1623[mcp-gateway#1623] (gaps).
