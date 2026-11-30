@@ -467,8 +467,10 @@ phase_10() {
     # elsewhere on Track B. A lookup pinned to one namespace silently finds
     # nothing on the other track and skips the reload.
     log_step "Restarting the gateway proxy to load the Kuadrant WASM plugin"
-    GW_DEPLOY_NS=$(oc get deploy -A -l gateway.networking.k8s.io/gateway-name=mcp-gateway -o jsonpath='{.items[0].metadata.namespace}' 2>/dev/null)
-    GW_DEPLOY_NAME=$(oc get deploy -A -l gateway.networking.k8s.io/gateway-name=mcp-gateway -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
+    # One call, so the namespace and the name always come from the same object.
+    # Two separate calls could pair a namespace with a name from a different
+    # Deployment if more than one matches the label.
+    read -r GW_DEPLOY_NS GW_DEPLOY_NAME <<<"$(oc get deploy -A -l gateway.networking.k8s.io/gateway-name=mcp-gateway -o jsonpath='{.items[0].metadata.namespace}{" "}{.items[0].metadata.name}' 2>/dev/null)"
     if [[ -n "$GW_DEPLOY_NS" && -n "$GW_DEPLOY_NAME" ]]; then
         run "oc rollout restart deployment/${GW_DEPLOY_NAME} -n ${GW_DEPLOY_NS}"
         run "oc rollout status deployment/${GW_DEPLOY_NAME} -n ${GW_DEPLOY_NS} --timeout=120s"
@@ -535,7 +537,15 @@ phase_10() {
 
     log_step "Applying per-user RateLimitPolicy"
     run "oc apply -f ${REPO_ROOT}/manifests/10-openshift-native-auth/ratelimitpolicy-per-user.yaml"
-    run "oc wait ratelimitpolicy/mcp-gateway-ratelimit -n ${MCP_NS} --for=condition=Enforced --timeout=60s" || log_warn "RateLimitPolicy enforcement check timed out"
+    # Deliberately not fatal, unlike the two AuthPolicies. Rate limiting is a
+    # quota control, not an access control: without it the gateway is still
+    # authenticated and authorized, just unmetered. Say so plainly rather than
+    # letting a bare warning scroll past.
+    if ! run "oc wait ratelimitpolicy/mcp-gateway-ratelimit -n ${MCP_NS} --for=condition=Enforced --timeout=60s"; then
+        log_warn "RateLimitPolicy is NOT enforced. Authentication and authorization are"
+        log_warn "unaffected, but there is no per-user limit. Phase 10 is otherwise complete."
+        log_warn "Check: oc get ratelimitpolicy -n ${MCP_NS} -o yaml | grep -A5 conditions"
+    fi
 
     # A policy that lost to a leftover from Phase 7 or 8 reports
     # Enforced=False with reason=Overridden, not an error.

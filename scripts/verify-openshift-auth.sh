@@ -280,16 +280,19 @@ EOF
         log_ok "SAR use ${server}/${tool} as ${subject} -> $allowed"
     elif [[ "$allowed" == "error" ]]; then
         fail "Could not create a SubjectAccessReview for ${server}/${tool}, so RBAC was not verified"
-        log_error "It needs create access on subjectaccessreviews; as a non-admin use"
-        log_error "SelfSubjectAccessReview for your own identity."
+        log_error "These checks need 'create' on subjectaccessreviews, so run this script as a"
+        log_error "user who has it. SelfSubjectAccessReview is not a substitute: it only answers"
+        log_error "for the caller's own identity and cannot check the ServiceAccount cases below."
     else
         fail "SAR use ${server}/${tool} as ${subject} -> $allowed (expected $want)"
     fi
 }
 
-log_info "These reviews pass only a user, so they check direct user and ServiceAccount"
-log_info "bindings. A tool granted through a Group binding shows here as 'no' while the"
-log_info "gateway correctly allows it, because the policy also passes authorizationGroups."
+log_info "These reviews pass only a user, which matches the bindings this phase ships:"
+log_info "one User and one ServiceAccount. If you rebind a tool to a Group instead, these"
+log_info "three checks will FAIL even though the gateway correctly allows the call, because"
+log_info "the policy also passes authorizationGroups while this review does not. In that"
+log_info "case add 'groups: [<group>]' to the review bodies below before trusting the result."
 
 check_sar "$(oc whoami)" "mcp-test/risk-server" "calculate_dti" "yes"
 check_sar "system:serviceaccount:${AGENT_NS}:${AGENT_SA}" "mcp-test/test-server1" "greet" "yes"

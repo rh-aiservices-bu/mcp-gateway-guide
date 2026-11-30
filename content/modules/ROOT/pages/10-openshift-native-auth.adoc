@@ -199,7 +199,8 @@ Test the permission rather than looking for a role name:
 [source,bash]
 ----
 AUTHORINO_SA_NAMESPACE=$(oc get authorino -A -o jsonpath='{.items[0].metadata.namespace}')
-export AUTHORINO_SA="system:serviceaccount:${AUTHORINO_SA_NAMESPACE:-mcp-gateway}:authorino-authorino"
+export AUTHORINO_SA_NAMESPACE="${AUTHORINO_SA_NAMESPACE:-mcp-gateway}"
+export AUTHORINO_SA="system:serviceaccount:${AUTHORINO_SA_NAMESPACE}:authorino-authorino"
 
 oc auth can-i create tokenreviews.authentication.k8s.io --as="$AUTHORINO_SA"
 oc auth can-i create subjectaccessreviews.authorization.k8s.io --as="$AUTHORINO_SA"
@@ -213,7 +214,7 @@ yes
 
 NOTE: The ServiceAccount is `authorino-authorino`, not `authorino`. The operator names it `<Authorino CR name>-authorino` and Kuadrant names the CR `authorino`. It is the same pattern as the Service this guide already points an EnvoyFilter at in xref:07-authentication.adoc[Phase 7], `authorino-authorino-authorization`. A binding to plain `authorino` targets a ServiceAccount that does not exist and fails silently.
 
-Only if either answer is `no`, apply the fallback binding:
+Only if either answer is `no`, apply the fallback binding. It reads `AUTHORINO_SA_NAMESPACE`, which is why the block above exports it rather than just assigning it - `envsubst` only substitutes exported variables, and an unexported one renders as an empty namespace:
 
 [source,bash]
 ----

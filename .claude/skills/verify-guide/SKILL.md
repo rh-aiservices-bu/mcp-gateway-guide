@@ -619,11 +619,24 @@ oc get authentication.config/cluster -o jsonpath='{.spec.type}{"\n"}'
 #### Content Check 10: The documented 403 body (10-openshift-native-auth.adoc)
 
 ```bash
-# with a ServiceAccount session, call a denied tool and print the body
+MCP_URL="https://mcp.${CLUSTER_DOMAIN}/mcp"
+SA_TOKEN=$(oc create token mcp-agent -n mcp-test --audience="$MCP_TOKEN_AUDIENCE")
+
+curl -sk -D /tmp/h-cc10 -o /dev/null -X POST "$MCP_URL" \
+  -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
+  -H "Authorization: Bearer $SA_TOKEN" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"cc10","version":"1"}}}'
+SA_SESSION=$(grep -i 'mcp-session-id:' /tmp/h-cc10 | cut -d' ' -f2 | tr -d '\r')
+
+curl -sk -X POST "$MCP_URL" \
+  -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
+  -H "Authorization: Bearer $SA_TOKEN" -H "mcp-session-id: $SA_SESSION" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"risk_calculate_dti","arguments":{"monthly_income":8000,"monthly_debts":2400}}}'
 ```
 
 - PASS if the body is the documented JSON-RPC error with `"code": -32600`
 - FAIL if HTML comes back instead, which means Check 16 (apostrophe) is firing
+- FAIL if the call succeeds: `mcp-agent` must not have access to the risk server
 
 #### Content Check 11: SelfSubjectAccessReview example (10-openshift-native-auth.adoc)
 
