@@ -1,0 +1,32 @@
+# Grants your own OpenShift user every tool on every registered server.
+#
+# Rendered with: envsubst < rbac/clusterrolebinding-user.yaml.tmpl | oc apply -f -
+# where MCP_USER comes from `oc whoami`.
+#
+# The SubjectAccessReview the AuthPolicy sends carries no namespace, so it is a
+# cluster-scoped review and only ClusterRoleBindings are consulted. A namespaced
+# RoleBinding to the same ClusterRole grants nothing here.
+#
+# To authorize a group instead of single users - an OpenShift group synced from
+# an IdP, for example - swap the subject for:
+#
+#   - kind: Group
+#     apiGroup: rbac.authorization.k8s.io
+#     name: mcp-power-users
+#
+# The AuthPolicy already passes the TokenReview groups to the review, so group
+# bindings work with no policy change.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: mcp-tools-full-user
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: mcp-tools-full
+subjects:
+  - kind: User
+    apiGroup: rbac.authorization.k8s.io
+    # Quoted so a numeric username such as 12345 stays a YAML string. Unquoted
+    # it parses as a number and the API server rejects the binding.
+    name: "${MCP_USER}"

@@ -1,0 +1,24 @@
+# The restricted counterpart of mcp-tools-full: one tool, on one server.
+#
+# Mirrors the "restricted" Keycloak user of Phase 8, which only holds
+# tool:greet on mcp-test/test-server1, so the Expected Results Matrix is the
+# same on both tracks.
+#
+# resourceNames holds "greet", not "test1_greet". The router strips the
+# registration prefix before it sets x-mcp-toolname on the internal listener
+# (strings.CutPrefix in internal/routing), so a client calling test1_greet
+# produces a SubjectAccessReview for the name "greet". Using the prefixed name
+# here denies every call, and the denial looks identical to a missing binding.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: mcp-tools-greet-only
+rules:
+  - apiGroups:
+      - mcp.kuadrant.io
+    resources:
+      - mcp-test/test-server1
+    resourceNames:
+      - greet
+    verbs:
+      - use

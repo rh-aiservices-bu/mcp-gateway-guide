@@ -33,6 +33,8 @@ This separation is necessary because of how the request flows through the system
 
 IMPORTANT: Do NOT delete the `mcp-auth-policy` from Phase 7. Both policies must coexist. The auth policy handles JWT validation on the public listener, while the authz policy handles tool access on the internal listener.
 
+NOTE: The same two-listener split is what xref:10-openshift-native-auth.adoc[Phase 10] uses to authorize tools against {ocp-short} RBAC instead of JWT claims. Only the contents of the rules change, not the architecture.
+
 === How It Works
 
 1. User authenticates and receives a JWT with `resource_access` claims

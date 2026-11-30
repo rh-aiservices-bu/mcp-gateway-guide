@@ -1,0 +1,44 @@
+# Points the broker's OAuth 2.1 protected-resource metadata at OpenShift's own
+# OAuth server instead of a Keycloak realm.
+#
+# Rendered with:
+#   envsubst < mcpgatewayextension-oauth-openshift.yaml.tmpl | oc apply -f -
+#
+#   MCP_HOSTNAME             mcp.<cluster-domain>
+#   OPENSHIFT_OAUTH_ISSUER   oc get route oauth-openshift -n openshift-authentication \
+#                              -o jsonpath='https://{.spec.host}'
+#
+# Always set this through the CR. `oc set env` on the broker Deployment is
+# reverted, because the controller reconciles that Deployment and overwrites
+# manually set environment variables.
+#
+# This only advertises where to get a token. It does not make the OAuth dance
+# work end to end: OpenShift serves its RFC 8414 metadata on the kube-apiserver,
+# not on the issuer host, and it has no Dynamic Client Registration. See the
+# "OAuth 2.1 Discovery Against OpenShift" section of Phase 10 before you point
+# an MCP client at this.
+#
+# On RHCL 1.5 change the apiVersion to mcp.kuadrant.io/v1, or pipe through
+#   sed 's#mcp.kuadrant.io/v1alpha1#mcp.kuadrant.io/v1#'
+apiVersion: mcp.kuadrant.io/v1alpha1
+kind: MCPGatewayExtension
+metadata:
+  name: mcp-extension
+  namespace: mcp-gateway
+spec:
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: Gateway
+    name: mcp-gateway
+    namespace: mcp-gateway
+    sectionName: mcp
+  httpRouteManagement: Enabled
+  oauthProtectedResource:
+    resourceName: "MCP Gateway"
+    resource: "https://${MCP_HOSTNAME}/mcp"
+    authorizationServers:
+      - "${OPENSHIFT_OAUTH_ISSUER}"
+    bearerMethodsSupported:
+      - header
+    scopesSupported:
+      - user:full

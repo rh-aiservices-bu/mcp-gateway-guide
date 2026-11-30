@@ -230,4 +230,4 @@ manifests/09-virtual-servers/
 
 == Next step
 
-Proceed to xref:architecture.adoc[Architecture & Request Flow] to understand how the {mcp-gw} components work together.
+Proceed to xref:10-openshift-native-auth.adoc[Phase 10: OpenShift-Native Auth Without {rhbk}] for the Keycloak-free identity track, or to xref:architecture.adoc[Architecture & Request Flow] to understand how the {mcp-gw} components work together.

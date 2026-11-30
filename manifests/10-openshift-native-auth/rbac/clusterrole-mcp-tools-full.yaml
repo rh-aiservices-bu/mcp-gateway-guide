@@ -1,0 +1,27 @@
+# Full tool access across every registered MCP server.
+#
+# The AuthPolicy on the "mcps" listener turns each tools/call into a
+# SubjectAccessReview with these attributes:
+#
+#   group    mcp.kuadrant.io
+#   resource <namespace>/<MCPServerRegistration name>   (the x-mcp-servername header)
+#   name     <tool name, WITHOUT the registration prefix>  (the x-mcp-toolname header)
+#   verb     use
+#
+# No resourceNames here, so this role grants every tool on the listed servers.
+# That is the whole reason the server goes in "resources" and the tool in
+# "resourceNames": RBAC has no wildcard for resource names, so "all tools on
+# this server" is only expressible by leaving resourceNames out.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: mcp-tools-full
+rules:
+  - apiGroups:
+      - mcp.kuadrant.io
+    resources:
+      - mcp-test/test-server1
+      - mcp-test/risk-server
+      - mcp-test/external-server
+    verbs:
+      - use

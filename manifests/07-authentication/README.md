@@ -39,7 +39,7 @@ spec:
     sectionName: mcp
   defaults:
     when:
-      - predicate: "!request.path.contains('/.well-known')"
+      - predicate: "!request.url_path.contains('/.well-known')"
     rules:
       authentication:
         "keycloak":

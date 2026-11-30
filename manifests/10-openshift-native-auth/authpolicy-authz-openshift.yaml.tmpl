@@ -1,0 +1,145 @@
+# Tool-level authorization on the internal "mcps" listener, decided by OpenShift
+# RBAC. The Keycloak-free counterpart of manifests/08-authorization/.
+#
+# Rendered with:
+#   envsubst < authpolicy-authz-openshift.yaml.tmpl | oc apply -f -
+#
+# MCP_TOKEN_AUDIENCE must be the same value the authentication policy uses. See
+# that file for why it is derived and not hardcoded.
+#
+# Authentication is declared again here, exactly as the Phase 8 policy repeats
+# its jwt rule. Each listener is evaluated independently, so without this block
+# auth.identity is empty on the internal hop and the review would be made for
+# an anonymous user.
+#
+# Every tools/call becomes a SubjectAccessReview:
+#
+#   group    mcp.kuadrant.io                              (fixed)
+#   resource mcp-test/risk-server                          (x-mcp-servername)
+#   name     calculate_dti                                 (x-mcp-toolname)
+#   verb     use                                           (fixed)
+#
+# and a ClusterRole granting it looks like:
+#
+#   apiGroups:     [mcp.kuadrant.io]
+#   resources:     ["mcp-test/risk-server"]
+#   resourceNames: ["calculate_dti"]        # omit to grant every tool
+#   verbs:         [use]
+#
+# Two things about those values that are easy to get wrong:
+#
+#   * x-mcp-toolname is the UNPREFIXED tool name. The router strips the
+#     registration prefix before setting the header, so a client calling
+#     risk_calculate_dti produces the name "calculate_dti". resourceNames must
+#     use the short form.
+#   * x-mcp-servername is "<namespace>/<MCPServerRegistration name>", slash
+#     included. Kubernetes RBAC recombines a request's resource and subresource
+#     into one string before comparing, so a rule listing the whole
+#     "mcp-test/risk-server" string matches exactly.
+#
+# No namespace in resourceAttributes, so this is a cluster-scoped review and
+# only ClusterRoleBindings count. A namespaced RoleBinding grants nothing.
+#
+# Scope limit, inherited from the two-listener design and shared with Phase 8.
+# This control governs clients of the gateway. It is not a containment boundary
+# against workloads already running in the cluster, and it is worth being
+# precise about why, because the obvious mitigation does not work.
+#
+# The tool check only fires when the broker has set the tool headers, so a
+# caller that reaches the "mcps" listener directly with no tool header skips the
+# SubjectAccessReview. Measured on RHCL 1.4 from a pod in mcp-test:
+#
+#   POST mcp-gateway-istio.mcp-gateway.svc:8080/mcp
+#        Host: test-server1.mcp.local, no token          -> 401
+#   POST test-server1.mcp-test.svc:8080/mcp, no token     -> 200
+#
+# So the mcps listener still demands a valid token, while the backend MCP
+# server answers an unauthenticated in-cluster request directly. Locking down
+# mcps alone therefore buys nothing: the easier path skips the gateway
+# completely and needs no credentials at all.
+#
+# Closing this means NetworkPolicies on the backend Services from Phase 4, so
+# that only the gateway can reach them. That is a property of how the servers
+# are deployed, not of this policy, and this guide does not ship them. None of
+# it is reachable from outside the cluster: the OpenShift Route only matches the
+# public hostname and *.mcp.local does not resolve.
+#
+# authorizationGroups passes the groups TokenReview returned, so binding a
+# ClusterRole to an OpenShift Group works without touching this policy. It needs
+# Authorino v0.20.0 or newer (Kuadrant 1.1+); on older builds the field does not
+# exist and the deprecated static `groups: []` list is the only option. Check
+# with:
+#   oc explain authpolicy.spec.rules.authorization.kubernetesSubjectAccessReview
+#
+# A SubjectAccessReview carrying both a user and groups is allowed if EITHER the
+# user's bindings or any listed group's bindings match, and the API server does
+# not re-check membership. A TokenReview for an OpenShift user returns
+# system:authenticated among the groups, so never grant `use` on
+# mcp.kuadrant.io to system:authenticated - it would grant every tool to
+# everyone who can log in.
+#
+# The two "when" predicates are both load-bearing, and they stay on the rule
+# rather than on a "defaults" block so that authentication is still enforced for
+# everything crossing this listener:
+#
+#   * x-mcp-toolname exists           - skips requests that are not tool traffic
+#   * x-mcp-method == 'tools/call'    - skips session setup
+#
+# Dropping the second one is the classic failure. The broker sets x-mcp-toolname
+# on initialize and notifications/initialized too, so authorization would deny
+# session creation, and the broker reports that as
+# "500 Internal Server Error: failed to create session" instead of a 403.
+apiVersion: kuadrant.io/v1
+kind: AuthPolicy
+metadata:
+  name: mcp-authz-policy-openshift
+  namespace: mcp-gateway
+spec:
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: Gateway
+    name: mcp-gateway
+    sectionName: mcps
+  rules:
+    authentication:
+      "openshift-users":
+        kubernetesTokenReview:
+          audiences:
+            - ${MCP_TOKEN_AUDIENCE}
+    authorization:
+      "tool-access-check":
+        when:
+          - predicate: "request.headers.exists(h, h == 'x-mcp-toolname')"
+          - predicate: "request.headers['x-mcp-method'] == 'tools/call'"
+        kubernetesSubjectAccessReview:
+          user:
+            expression: auth.identity.user.username
+          authorizationGroups:
+            expression: auth.identity.user.groups
+          resourceAttributes:
+            group:
+              value: mcp.kuadrant.io
+            resource:
+              expression: request.headers['x-mcp-servername']
+            name:
+              expression: request.headers['x-mcp-toolname']
+            verb:
+              value: use
+    response:
+      unauthorized:
+        # Never put an apostrophe in this body. The Kuadrant WASM shim builds the
+        # deny response as a CEL expression and wraps the body in triple single
+        # quotes, so a ' in the text closes the literal early, CEL fails to
+        # parse, and the shim panics in send_reply.rs. The filter then sends no
+        # response at all: the request hangs until the OpenShift Route gives up
+        # and the client sees 504 Gateway Time-out instead of 403. Verified on
+        # RHCL 1.4 / operator v0.7.1. Tracked as CONNLINK-2134.
+        body:
+          value: |
+            {
+              "jsonrpc": "2.0",
+              "error": {
+                "code": -32600,
+                "message": "Forbidden: missing the use permission for this tool."
+              }
+            }

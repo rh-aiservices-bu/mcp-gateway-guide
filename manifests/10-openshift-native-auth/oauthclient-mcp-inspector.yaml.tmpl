@@ -1,0 +1,29 @@
+# Reference only - not applied by scripts/setup-mcp-gateway.sh.
+#
+# OpenShift's built-in OAuth server has no Dynamic Client Registration, so any
+# MCP client that expects to register itself (MCP Inspector, most desktop
+# clients) has to be pre-registered as an OAuthClient first. OAuthClient is
+# cluster-scoped.
+#
+# The redirect URIs below are MCP Inspector's loopback callbacks. Replace them
+# with whatever your client actually listens on - a mismatch is rejected by the
+# OAuth server with a generic error page that does not name the URI.
+#
+# grantMethod: prompt makes OpenShift show the consent screen on first use.
+# Use "auto" to skip it.
+#
+# A secret is set here, which makes this a confidential client. OpenShift
+# advertises S256 among its code_challenge_methods_supported, so a public client
+# relying on PKCE alone may work with the secret removed, but that is untested -
+# verify it before depending on it. There is no per-client PKCE field; PKCE is
+# negotiated per request.
+apiVersion: oauth.openshift.io/v1
+kind: OAuthClient
+metadata:
+  name: mcp-inspector
+secret: REPLACE_ME
+redirectURIs:
+  - "http://localhost:6274/oauth/callback"
+  - "http://127.0.0.1:6274/oauth/callback"
+grantMethod: prompt
+respondWithChallenges: false

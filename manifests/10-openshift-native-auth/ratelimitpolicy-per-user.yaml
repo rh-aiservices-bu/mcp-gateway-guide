@@ -1,0 +1,44 @@
+# Per-user rate limiting, 30 requests a minute each.
+#
+#   oc apply -f ratelimitpolicy-per-user.yaml
+#
+# Targets the Gateway's "mcp" listener rather than an HTTPRoute, because the
+# only HTTPRoute on that listener is created and named by the MCP Gateway
+# controller. sectionName on a Gateway targetRef means the listener name.
+#
+# The counter is the username the authentication AuthPolicy exported through
+# response.success.filters. It cannot be x-mcp-verified-sub, which is the
+# obvious choice on the Keycloak track: the router fills that header from a
+# verified JWT's sub claim, and an OpenShift OAuth token has no JWT body, so the
+# header would be empty and all callers would share a single bucket. An empty
+# counter does not error, it just silently collapses the limit into a global
+# one, so verify that a second identity still gets its own 30.
+#
+# The AuthPolicy has to be attached for this to work at all. Authorino only
+# emits the dynamic metadata this expression reads when that filters block is
+# present.
+apiVersion: kuadrant.io/v1
+kind: RateLimitPolicy
+metadata:
+  name: mcp-gateway-ratelimit
+  namespace: mcp-gateway
+spec:
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: Gateway
+    name: mcp-gateway
+    sectionName: mcp
+  limits:
+    "per-user":
+      # The AuthPolicy skips authentication on /.well-known, so there is no
+      # identity to count there. Without this the counter is unresolvable and
+      # the limit is silently skipped for discovery traffic.
+      # url_path, not path - see the authentication policy. With request.path a
+      # query string containing /.well-known also skips the counter.
+      when:
+        - predicate: "!request.url_path.contains('/.well-known')"
+      rates:
+        - limit: 30
+          window: 1m
+      counters:
+        - expression: auth.identity.username

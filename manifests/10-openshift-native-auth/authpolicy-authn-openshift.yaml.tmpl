@@ -1,0 +1,85 @@
+# Authentication on the public "mcp" listener, using the cluster as the identity
+# provider. Same shape as manifests/07-authentication/authpolicy-auth.yaml.tmpl,
+# with the jwt rule replaced by a TokenReview.
+#
+# Rendered with:
+#   envsubst < authpolicy-authn-openshift.yaml.tmpl | oc apply -f -
+#
+# Why TokenReview and not jwt: an OpenShift OAuth access token is an opaque
+# "sha256~..." string, not a JWT. There is no signature to check and no claims
+# to read, so a jwt rule cannot validate it at all. TokenReview hands the token
+# to the API server, which is the only thing that can resolve it.
+#
+# The audience is the kube-apiserver's own (--api-audiences). That one value
+# accepts both identities this phase uses:
+#   - projected ServiceAccount tokens from `oc create token`, which carry it
+#   - OAuth user tokens from `oc whoami -t`, which carry no audience and are
+#     accepted because the requested audience is the API server's own
+#
+# Do not hardcode it. Both the kube-apiserver's and the oauth-apiserver's
+# --api-audiences track .spec.serviceAccountIssuer, which is
+# https://kubernetes.default.svc on a normal cluster but a cloud STS URL on
+# ROSA/HCP. Derive it:
+#
+#   oc get authentication.config/cluster -o jsonpath='{.spec.serviceAccountIssuer}'
+#
+# and fall back to https://kubernetes.default.svc when that is empty. The setup
+# script does this in phase_10; the shell default syntax is kept out of this
+# comment on purpose, because envsubst does not understand it and would leave it
+# in the rendered output.
+#
+# A value that does not match rejects every token with a bare 401 and no
+# explanation, for user and ServiceAccount tokens alike.
+#
+# The response.success.filters block exists only to feed the RateLimitPolicy.
+# Authorino emits dynamic metadata for what is declared here and nothing else,
+# so without it the rate limit counter has no identity to key on. The filter is
+# named "identity" and the property "username", which is what makes the counter
+# expression "auth.identity.username".
+apiVersion: kuadrant.io/v1
+kind: AuthPolicy
+metadata:
+  name: mcp-auth-policy-openshift
+  namespace: mcp-gateway
+spec:
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: Gateway
+    name: mcp-gateway
+    sectionName: mcp
+  defaults:
+    when:
+      # OAuth discovery has to stay reachable without a token, or clients can
+      # never find out how to get one.
+      #
+      # url_path, not path. request.path includes the query string, so
+      # "!request.path.contains('/.well-known')" is false for
+      # POST /mcp?probe=/.well-known and the whole policy is skipped: an
+      # unauthenticated caller then gets a session and can enumerate every tool.
+      # Verified on RHCL 1.4. request.url_path excludes the query.
+      - predicate: "!request.url_path.contains('/.well-known')"
+    rules:
+      authentication:
+        "openshift-users":
+          kubernetesTokenReview:
+            audiences:
+              - ${MCP_TOKEN_AUDIENCE}
+      response:
+        success:
+          filters:
+            "identity":
+              json:
+                properties:
+                  "username":
+                    expression: auth.identity.user.username
+        unauthenticated:
+          code: 401
+          headers:
+            "WWW-Authenticate":
+              value: Bearer resource_metadata=https://${MCP_HOSTNAME}/.well-known/oauth-protected-resource/mcp
+          body:
+            value: |
+              {
+                "error": "Unauthorized",
+                "message": "Authentication required. Present an OpenShift token, e.g. oc whoami -t"
+              }
