@@ -6,6 +6,7 @@ Guide to deploy and configure {mcp-gw} ({rhcl} 1.4) on {ocp-short}.
 * Single automation script for end-to-end deployment
 * Real authentication and authorization examples with {rhbk}
 * Three MCP servers - two in-cluster and one *off-cluster* - for hands-on validation
+* Two identity tracks - {rhbk} for the full OAuth 2.1 dance, or {ocp-short} tokens and RBAC with no extra identity provider
 
 Requires OpenShift 4.19+ with cluster-admin access.
 
@@ -95,6 +96,10 @@ Each phase has step-by-step instructions, status gates, and troubleshooting.
 | xref:09-virtual-servers.adoc[9. Virtual MCP Servers]
 | Curated tool collections with MCPVirtualServer CRs
 | 5 min
+
+| xref:10-openshift-native-auth.adoc[10. OpenShift-Native Auth]
+| {ocp-short} tokens via `kubernetesTokenReview` and tool RBAC via `kubernetesSubjectAccessReview`, no {rhbk} anywhere
+| 10 min
 |===
 
 == Automated Setup

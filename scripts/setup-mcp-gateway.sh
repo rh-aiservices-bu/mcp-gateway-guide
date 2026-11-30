@@ -19,6 +19,7 @@ log_step()  { echo -e "  ${CYAN}-->  $*${NC}"; }
 log_phase() { echo -e "\n${GREEN}========================================${NC}"; echo -e "${GREEN}  Phase $1: $2${NC}"; echo -e "${GREEN}========================================${NC}"; }
 
 WITH_AUTH=false
+WITH_OPENSHIFT_AUTH=false
 FROM_PHASE=0
 DRY_RUN=false
 MCP_NS="mcp-gateway"
@@ -28,6 +29,10 @@ usage() {
     echo ""
     echo "Options:"
     echo "  --with-auth       Include phases 6-9 (RHBK realm, auth, authz, virtual servers)"
+    echo "  --with-openshift-auth"
+    echo "                    Include phase 10 instead: OpenShift token auth and tool RBAC,"
+    echo "                    no Keycloak. Cannot be combined with --with-auth, because both"
+    echo "                    tracks attach an AuthPolicy to the same Gateway listeners."
     echo "  --from-phase N    Start from phase N (skip completed phases)"
     echo "  --namespace NS    MCP gateway namespace (default: mcp-gateway)"
     echo "  --dry-run         Print commands without executing"
@@ -37,6 +42,7 @@ usage() {
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --with-auth)    WITH_AUTH=true; shift ;;
+        --with-openshift-auth) WITH_OPENSHIFT_AUTH=true; shift ;;
         --from-phase)   FROM_PHASE="$2"; shift 2 ;;
         --namespace)    MCP_NS="$2"; shift 2 ;;
         --dry-run)      DRY_RUN=true; shift ;;
@@ -44,6 +50,13 @@ while [[ $# -gt 0 ]]; do
         *)              log_error "Unknown option: $1"; usage; exit 1 ;;
     esac
 done
+
+if [[ "$WITH_AUTH" == "true" && "$WITH_OPENSHIFT_AUTH" == "true" ]]; then
+    log_error "--with-auth and --with-openshift-auth are mutually exclusive."
+    log_error "Gateway API allows one AuthPolicy per listener, so the RHBK and the"
+    log_error "OpenShift-native policies cannot both be attached. Pick one track."
+    exit 1
+fi
 
 run() {
     if [[ "$DRY_RUN" == "true" ]]; then
@@ -400,6 +413,118 @@ phase_9() {
     log_ok "Phase 9 complete"
 }
 
+# Phase 10: OpenShift-Native Auth (no Keycloak)
+phase_10() {
+    log_phase 10 "OpenShift-Native Auth - TokenReview and RBAC, no Keycloak"
+
+    export MCP_USER="$(oc whoami)"
+
+    # Authorino lives in the namespace of whichever Kuadrant instance reconciles
+    # this gateway: mcp-gateway when you followed Phase 7, kuadrant-system next
+    # to OpenShift AI MaaS. Find it rather than guessing.
+    AUTHORINO_SA_NAMESPACE=$(oc get deploy -A -o jsonpath='{range .items[?(@.metadata.name=="authorino")]}{.metadata.namespace}{"\n"}{end}' 2>/dev/null | head -1)
+    export AUTHORINO_SA_NAMESPACE="${AUTHORINO_SA_NAMESPACE:-$MCP_NS}"
+    log_info "Authorino namespace: $AUTHORINO_SA_NAMESPACE"
+
+    # Both the kube-apiserver and the oauth-apiserver derive --api-audiences
+    # from .spec.serviceAccountIssuer. It is https://kubernetes.default.svc on a
+    # normal cluster but a cloud STS URL on ROSA/HCP, where a hardcoded value
+    # rejects every token with a bare 401.
+    MCP_TOKEN_AUDIENCE=$(oc get authentication.config/cluster -o jsonpath='{.spec.serviceAccountIssuer}' 2>/dev/null)
+    export MCP_TOKEN_AUDIENCE="${MCP_TOKEN_AUDIENCE:-https://kubernetes.default.svc}"
+    log_info "Token audience: $MCP_TOKEN_AUDIENCE"
+
+    export OPENSHIFT_OAUTH_ISSUER="https://$(oc get route oauth-openshift -n openshift-authentication -o jsonpath='{.spec.host}' 2>/dev/null)"
+    if [[ "$OPENSHIFT_OAUTH_ISSUER" == "https://" ]]; then
+        log_warn "Could not read the oauth-openshift Route. The cluster may use external OIDC."
+        log_warn "oauthProtectedResource will advertise an empty issuer; set OPENSHIFT_OAUTH_ISSUER by hand."
+    else
+        log_info "OpenShift OAuth issuer: $OPENSHIFT_OAUTH_ISSUER"
+    fi
+
+    log_step "Removing the RHBK AuthPolicies if present (one policy per listener)"
+    run "oc delete authpolicy mcp-auth-policy mcp-authz-policy -n ${MCP_NS} --ignore-not-found"
+
+    log_step "Creating Kuadrant CR (if not already present)"
+    run "oc apply -f ${REPO_ROOT}/manifests/07-authentication/kuadrant.yaml"
+
+    log_step "Waiting for Kuadrant to be ready..."
+    for i in {1..20}; do
+        READY=$(oc get kuadrant kuadrant -n ${MCP_NS} -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || echo "Unknown")
+        if [[ "$READY" == "True" ]]; then
+            log_ok "Kuadrant ready"
+            break
+        fi
+        sleep 10
+    done
+
+    # The Authorino operator already binds authorino-manager-k8s-auth-role for
+    # every instance, so this is normally a no-op. Test the permission rather
+    # than guessing at role names, and only bind if it is genuinely missing.
+    log_step "Checking Authorino can create TokenReviews and SubjectAccessReviews"
+    AUTHORINO_SA="system:serviceaccount:${AUTHORINO_SA_NAMESPACE}:authorino-authorino"
+    CAN_TR=$(oc auth can-i create tokenreviews.authentication.k8s.io --as="$AUTHORINO_SA" 2>/dev/null || echo no)
+    CAN_SAR=$(oc auth can-i create subjectaccessreviews.authorization.k8s.io --as="$AUTHORINO_SA" 2>/dev/null || echo no)
+    if [[ "$CAN_TR" == "yes" && "$CAN_SAR" == "yes" ]]; then
+        log_ok "Authorino already has both permissions, no binding needed"
+    else
+        log_warn "Authorino is missing TokenReview ($CAN_TR) or SubjectAccessReview ($CAN_SAR) access"
+        log_step "Applying the fallback system:auth-delegator binding"
+        run "envsubst < ${REPO_ROOT}/manifests/10-openshift-native-auth/authorino-auth-delegator.yaml.tmpl | oc apply -f -"
+    fi
+
+    log_step "Pointing oauthProtectedResource at the OpenShift OAuth server"
+    run "envsubst < ${REPO_ROOT}/manifests/10-openshift-native-auth/mcpgatewayextension-oauth-openshift.yaml.tmpl | oc apply -f -"
+
+    log_step "Waiting for broker rollout..."
+    run "sleep 10"
+    run "oc rollout status deployment/mcp-gateway -n ${MCP_NS} --timeout=60s"
+
+    log_step "Applying authentication AuthPolicy (public mcp listener)"
+    run "envsubst < ${REPO_ROOT}/manifests/10-openshift-native-auth/authpolicy-authn-openshift.yaml.tmpl | oc apply -f -"
+
+    log_step "Waiting for AuthPolicy to be Enforced..."
+    run "sleep 10"
+    run "oc wait authpolicy/mcp-auth-policy-openshift -n ${MCP_NS} --for=condition=Enforced --timeout=60s" || log_warn "AuthPolicy enforcement check timed out"
+
+    log_step "Applying authorization AuthPolicy (internal mcps listener)"
+    run "envsubst < ${REPO_ROOT}/manifests/10-openshift-native-auth/authpolicy-authz-openshift.yaml.tmpl | oc apply -f -"
+
+    log_step "Waiting for AuthPolicy to be Enforced..."
+    run "sleep 10"
+    run "oc wait authpolicy/mcp-authz-policy-openshift -n ${MCP_NS} --for=condition=Enforced --timeout=60s" || log_warn "AuthPolicy enforcement check timed out"
+
+    log_step "Creating tool RBAC (ClusterRoles, ServiceAccount and bindings)"
+    run "oc apply -f ${REPO_ROOT}/manifests/10-openshift-native-auth/rbac/clusterrole-mcp-tools-full.yaml"
+    run "oc apply -f ${REPO_ROOT}/manifests/10-openshift-native-auth/rbac/clusterrole-mcp-tools-greet-only.yaml"
+    run "oc apply -f ${REPO_ROOT}/manifests/10-openshift-native-auth/rbac/serviceaccount-mcp-agent.yaml"
+    run "envsubst < ${REPO_ROOT}/manifests/10-openshift-native-auth/rbac/clusterrolebinding-user.yaml.tmpl | oc apply -f -"
+    run "oc apply -f ${REPO_ROOT}/manifests/10-openshift-native-auth/rbac/clusterrolebinding-sa.yaml"
+    log_ok "Granted $MCP_USER full tool access, mcp-agent only test-server1/greet"
+
+    log_step "Applying per-user RateLimitPolicy"
+    run "oc apply -f ${REPO_ROOT}/manifests/10-openshift-native-auth/ratelimitpolicy-per-user.yaml"
+    run "oc wait ratelimitpolicy/mcp-gateway-ratelimit -n ${MCP_NS} --for=condition=Enforced --timeout=60s" || log_warn "RateLimitPolicy enforcement check timed out"
+
+    # A policy that lost to a leftover from Phase 7 or 8 reports
+    # Enforced=False with reason=Overridden, not an error.
+    log_step "Checking no policy was overridden by a leftover from Phase 7 or 8"
+    oc get authpolicy -n ${MCP_NS} -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.conditions[?(@.type=="Enforced")].status}{"\t"}{.status.conditions[?(@.type=="Enforced")].reason}{"\n"}{end}'
+
+    log_step "Verifying unauthenticated request returns 401"
+    HTTP_CODE=$(curl -sk -o /dev/null -w '%{http_code}' -X POST "https://${MCP_HOSTNAME}/mcp" \
+        -H "Content-Type: application/json" \
+        -H "Accept: application/json, text/event-stream" \
+        -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}')
+    if [[ "$HTTP_CODE" == "401" ]]; then
+        log_ok "Unauthenticated request correctly returns 401"
+    else
+        log_warn "Unauthenticated request returned $HTTP_CODE (expected 401)"
+    fi
+
+    log_ok "Phase 10 complete - run './scripts/verify-openshift-auth.sh' to exercise the RBAC matrix"
+}
+
 # Main
 echo -e "${GREEN}============================================${NC}"
 echo -e "${GREEN}  MCP Gateway on OpenShift - Setup Script${NC}"
@@ -411,6 +536,9 @@ check_prerequisites
 PHASES=(1 2 3 4 5)
 if [[ "$WITH_AUTH" == "true" ]]; then
     PHASES+=(6 7 8 9)
+fi
+if [[ "$WITH_OPENSHIFT_AUTH" == "true" ]]; then
+    PHASES+=(10)
 fi
 
 for phase in "${PHASES[@]}"; do
@@ -425,7 +553,10 @@ echo ""
 log_ok "Setup complete!"
 if [[ "$WITH_AUTH" == "true" ]]; then
     log_info "Run './scripts/verify.sh --with-auth' to verify the full setup"
+elif [[ "$WITH_OPENSHIFT_AUTH" == "true" ]]; then
+    log_info "Run './scripts/verify-openshift-auth.sh' to verify the full setup"
 else
     log_info "Run './scripts/verify.sh' to verify the setup"
     log_info "Run '$0 --with-auth --from-phase 6' to add authentication and authorization"
+    log_info "Run '$0 --with-openshift-auth --from-phase 10' for the Keycloak-free track instead"
 fi

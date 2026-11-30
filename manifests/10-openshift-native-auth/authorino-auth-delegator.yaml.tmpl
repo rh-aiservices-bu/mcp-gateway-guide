@@ -1,0 +1,47 @@
+# Fallback only. In a standard Kuadrant or RHCL install you do not need this.
+#
+# kubernetesTokenReview creates TokenReviews and kubernetesSubjectAccessReview
+# creates SubjectAccessReviews, and the Authorino operator already grants both:
+# for every Authorino instance it creates a ClusterRoleBinding named
+# "authorino-k8s-auth" bound to the ClusterRole
+# "authorino-manager-k8s-auth-role". So do not go looking for
+# system:auth-delegator - Authorino is not bound to it, and a probe filtering on
+# that role name will always come up empty and send you here for no reason.
+#
+# Test the permission itself rather than guessing at role names:
+#
+#   AUTHORINO_NS=$(oc get authorino -A -o jsonpath='{.items[0].metadata.namespace}')
+#   oc auth can-i create tokenreviews.authentication.k8s.io \
+#     --as=system:serviceaccount:${AUTHORINO_NS}:authorino-authorino
+#   oc auth can-i create subjectaccessreviews.authorization.k8s.io \
+#     --as=system:serviceaccount:${AUTHORINO_NS}:authorino-authorino
+#
+# Apply this only if either answer is "no".
+#
+# The ServiceAccount is "authorino-authorino", not "authorino". The operator
+# names it "<Authorino CR name>-authorino", and Kuadrant names the CR
+# "authorino". Same pattern as the Service this repo already references in
+# manifests/07-authentication/envoyfilter-auth-ssl.yaml
+# (authorino-authorino-authorization). Binding plain "authorino" creates a
+# binding to a ServiceAccount that does not exist, which fails silently.
+#
+# Rendered with:
+#   envsubst < authorino-auth-delegator.yaml.tmpl | oc apply -f -
+# AUTHORINO_SA_NAMESPACE is the namespace Authorino runs in - mcp-gateway when
+# you followed Phase 7, kuadrant-system next to OpenShift AI MaaS.
+#
+# When the permission really is missing, every request fails closed and
+# Authorino logs "cannot create tokenreviews.authentication.k8s.io". At the
+# client it looks like a blanket 401, indistinguishable from a bad token.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: authorino-mcp-auth-delegator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: authorino-authorino
+    namespace: ${AUTHORINO_SA_NAMESPACE}

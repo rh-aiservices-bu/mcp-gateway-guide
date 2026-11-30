@@ -1,0 +1,17 @@
+# Grants the mcp-agent ServiceAccount exactly one tool: greet on test-server1.
+#
+# This is the restricted half of the demo. The same pair of calls that the
+# Keycloak track makes with the "mcp" and "restricted" users is made here with
+# your user token and this ServiceAccount token.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: mcp-tools-greet-only-agent
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: mcp-tools-greet-only
+subjects:
+  - kind: ServiceAccount
+    name: mcp-agent
+    namespace: mcp-test

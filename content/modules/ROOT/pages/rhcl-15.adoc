@@ -13,7 +13,7 @@ Phases 1 to 5 work on {rhcl} 1.5.0 with two changes: install a different operato
 * An `AuthPolicy` on the `mcp` listener was enforced (403 without credentials, 200 with).
 * The same cluster then got OpenShift AI 3.5.2 MaaS, which passed its own 15/15 verification, and both gateways kept working.
 
-Phases 6 to 9 ({rhbk}, OAuth, tool authorization, virtual servers) were *not* run on 1.5.
+Phases 6 to 10 ({rhbk}, OAuth, tool authorization, virtual servers, {ocp-short}-native auth) were *not* run on 1.5.
 
 == What Is Different in 1.5
 

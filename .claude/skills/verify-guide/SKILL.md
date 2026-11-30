@@ -1,7 +1,7 @@
 ---
 name: verify-guide
-description: "End-to-end verification of the mcp-gateway-guide content on a live OpenShift cluster. Installs MCP Gateway (with optional auth), runs verify.sh, 10 blind-spot regression checks, and validates guide commands produce correct output."
-argument-hint: "<API_URL> <USERNAME> <PASSWORD> [--skip-install] [--skip-verify-sh] [--skip-blindspot] [--skip-guide-content] [--with-auth]"
+description: "End-to-end verification of the mcp-gateway-guide content on a live OpenShift cluster. Installs MCP Gateway (Keycloak or OpenShift-native auth), runs verify.sh, 17 blind-spot regression checks, and validates guide commands produce correct output."
+argument-hint: "<API_URL> <USERNAME> <PASSWORD> [--skip-install] [--skip-verify-sh] [--skip-blindspot] [--skip-guide-content] [--with-auth|--with-openshift-auth|--no-auth]"
 allowed-tools: Bash(oc *), Bash(./*), Bash(envsubst *), Bash(curl *), Bash(jq *), Bash(grep *), Bash(dig *), Bash(wc *), Bash(awk *), Bash(sed *), Bash(head *), Bash(tail *), Bash(tr *), Bash(sort *), Bash(openssl *), Bash(python3 *), Bash(ls *), Bash(cat *), Bash(date *), Bash(mkdir *), Bash(echo *), Bash(bash *), Write, Read, AskUserQuestion
 ---
 
@@ -20,7 +20,8 @@ Parse `$ARGUMENTS` for these values:
 - `--skip-verify-sh` -- Skip Phase 2 (verify.sh E2E).
 - `--skip-blindspot` -- Skip Phase 3 (10 blind-spot checks).
 - `--skip-guide-content` -- Skip Phase 4 (AsciiDoc content verification).
-- `--with-auth` -- Install with authentication/authorization (Phases 6-9 of setup-mcp-gateway.sh). Default: true.
+- `--with-auth` -- Install the RHBK (Keycloak) track (Phases 6-9 of setup-mcp-gateway.sh). Default: true.
+- `--with-openshift-auth` -- Install the OpenShift-native track instead (Phase 10): TokenReview authentication and SubjectAccessReview tool RBAC, no Keycloak. Mutually exclusive with `--with-auth`, because Gateway API allows one AuthPolicy per listener.
 - `--no-auth` -- Install without authentication (only Phases 1-5).
 - `--from-phase N` -- Pass `--from-phase N` to setup-mcp-gateway.sh to resume.
 
@@ -32,8 +33,8 @@ If any of the three required arguments are missing, use `AskUserQuestion` to req
 |-------|---------------|------|
 | 0 | Cluster login, preflight detection (platform, OCP version, nodes) | instant |
 | 1 | Full MCP Gateway installation via `./scripts/setup-mcp-gateway.sh --with-auth` | 10-20 min |
-| 2 | E2E verification via `./scripts/verify.sh --with-auth` | 1-2 min |
-| 3 | 10 blind-spot regression checks (gateway namespace, HTTPS routes, Keycloak, AuthPolicy, etc.) | 1-2 min |
+| 2 | E2E verification via `./scripts/verify.sh --with-auth`, or `./scripts/verify-openshift-auth.sh --rate-limit` on the OpenShift-native track | 1-2 min |
+| 3 | 17 blind-spot regression checks (10 shared, plus 7 for the OpenShift-native track) | 2-4 min |
 | 4 | AsciiDoc guide commands produce documented output | 1-2 min |
 | 5 | Report generation + save findings to memory | instant |
 
@@ -113,6 +114,11 @@ cd /path/to/mcp-gateway-guide
 ./scripts/setup-mcp-gateway.sh --with-auth 2>&1
 ```
 
+If `--with-openshift-auth` was passed, use that flag instead. It runs Phases 1-5 then Phase 10 and skips Keycloak entirely:
+```bash
+./scripts/setup-mcp-gateway.sh --with-openshift-auth 2>&1
+```
+
 If `--no-auth` was passed, omit `--with-auth`:
 ```bash
 ./scripts/setup-mcp-gateway.sh 2>&1
@@ -143,6 +149,14 @@ If `--from-phase N` was passed, add it:
 
 Skip this phase if `--skip-verify-sh` was passed.
 
+On the OpenShift-native track (`--with-openshift-auth`) run this instead of `verify.sh`, and parse its `[OK]`/`[ERROR]` lines the same way:
+
+```bash
+./scripts/verify-openshift-auth.sh --rate-limit 2>&1
+```
+
+It checks: both Phase 10 policies Enforced, 401 unauthenticated, a user token (`oc whoami -t`) listing tools and calling an allowed tool, a ServiceAccount token calling its one allowed tool and being denied another with 403, three SubjectAccessReviews matching those verdicts, and a 429 burst that confirms the rate limit counter is per-identity rather than one shared bucket. A non-zero exit means at least one check failed; record each `[ERROR]` line individually and continue.
+
 **Step 2a: Run verification**
 
 ```bash
@@ -170,7 +184,14 @@ Add results to TOTAL_PASSED/TOTAL_FAILED/TOTAL_WARNED.
 
 Skip this phase if `--skip-blindspot` was passed.
 
-These 10 checks catch regressions that verify.sh does not test. Run ALL 10 regardless of individual failures.
+Checks 1-10 apply to every track. Checks 11-17 apply only on the OpenShift-native track (`--with-openshift-auth`); skip them and report SKIPPED otherwise. Run ALL of them regardless of individual failures.
+
+Note on Checks 1, 2 and 4: they assume the `openshift-default` GatewayClass (Track B), where the proxy and its Route land in `gateway-system`. On Track A (`istio` GatewayClass, the script default) the proxy Deployment is `mcp-gateway-istio` in `mcp-gateway` and there is an explicit Route in `mcp-gateway`. Detect the class first and check the matching namespace:
+
+```bash
+GATEWAY_CLASS=$(oc get gateway mcp-gateway -n mcp-gateway -o jsonpath='{.spec.gatewayClassName}')
+if [ "$GATEWAY_CLASS" = "istio" ]; then GW_NS=mcp-gateway; else GW_NS=gateway-system; fi
+```
 
 #### Check 1: Gateway Deployment in gateway-system
 
@@ -338,6 +359,117 @@ NON_RISK_COUNT=$(echo "$RISK_TOOLS" | grep -cv "risk_" 2>/dev/null || echo "0")
 - FAIL if no tools returned at all
 - Check also that mcp-system namespace has the config secret: `oc get secret mcp-gateway-config -n mcp-system`
 
+
+---
+
+### Phase 3b: OpenShift-Native Auth Blind Spots (Checks 11-17)
+
+Only on `--with-openshift-auth`. These were all developed from a live walkthrough; each one caught something real or guards a trap that silently passes other checks.
+
+#### Check 11: Both Phase 10 policies Enforced, neither Overridden
+
+```bash
+oc get authpolicy -n mcp-gateway -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.conditions[?(@.type=="Enforced")].status}{"\t"}{.status.conditions[?(@.type=="Enforced")].reason}{"\n"}{end}'
+```
+
+- PASS if `mcp-auth-policy-openshift` and `mcp-authz-policy-openshift` are both `True`
+- FAIL if either is `False` with reason `Overridden` -- a Phase 7/8 leftover is winning. Kuadrant has no `Conflicted` condition, so `Overridden` is the signal
+- FAIL if `mcp-auth-policy` or `mcp-authz-policy` still exist at all
+
+#### Check 12: Authorino can review tokens and access
+
+```bash
+AUTHORINO_NS=$(oc get authorino -A -o jsonpath='{.items[0].metadata.namespace}')
+oc get sa authorino-authorino -n "$AUTHORINO_NS" -o name
+oc auth can-i create tokenreviews.authentication.k8s.io --as="system:serviceaccount:${AUTHORINO_NS}:authorino-authorino" 2>/dev/null
+oc auth can-i create subjectaccessreviews.authorization.k8s.io --as="system:serviceaccount:${AUTHORINO_NS}:authorino-authorino" 2>/dev/null
+```
+
+- PASS if the ServiceAccount exists and both answers are `yes`
+- The SA is `authorino-authorino`, not `authorino`. The operator names it `<CR name>-authorino`
+- Do NOT check for a `system:auth-delegator` binding. The Authorino operator binds `authorino-manager-k8s-auth-role` instead, so filtering on `system:auth-delegator` always comes up empty and is a false negative
+- FAIL if either answer is `no`: every request then fails closed with a blanket 401 that looks like a bad token
+
+#### Check 13: Policy audience matches the cluster
+
+```bash
+ISSUER=$(oc get authentication.config/cluster -o jsonpath='{.spec.serviceAccountIssuer}')
+POLICY_AUD=$(oc get authpolicy mcp-auth-policy-openshift -n mcp-gateway -o jsonpath='{.spec.defaults.rules.authentication.openshift-users.kubernetesTokenReview.audiences[0]}')
+```
+
+- PASS if `POLICY_AUD` equals `ISSUER`, or `ISSUER` is empty and `POLICY_AUD` is `https://kubernetes.default.svc`
+- An empty `serviceAccountIssuer` is normal and means the default. ROSA/HCP report a cloud STS URL, and a hardcoded audience there rejects every token with a bare 401
+- FAIL on any other mismatch
+
+#### Check 14: The SAR uses the UNPREFIXED tool name
+
+The highest-value check here. The router strips the registration prefix before setting `x-mcp-toolname`, so RBAC must grant `greet`, not `test1_greet`. A wrong value denies everything and looks exactly like a missing binding.
+
+```bash
+oc get clusterrole mcp-tools-greet-only -o jsonpath='{.rules[0].resourceNames[*]}'
+```
+
+- PASS if it prints `greet`
+- FAIL if it prints `test1_greet`
+
+To prove it end to end rather than trust the manifest, patch in the prefixed name and confirm the call flips to 403, then restore it:
+
+```bash
+oc patch clusterrole mcp-tools-greet-only --type=json \
+  -p='[{"op":"replace","path":"/rules/0/resourceNames","value":["test1_greet"]}]'
+# call test1_greet with the SA token -> must become 403
+oc patch clusterrole mcp-tools-greet-only --type=json \
+  -p='[{"op":"replace","path":"/rules/0/resourceNames","value":["greet"]}]'
+# -> must return to 200
+```
+
+- PASS only if the verdict actually flips both ways. Always restore the role
+
+#### Check 15: RBAC is really the decider
+
+A policy that is attached but not consulted passes every other check. Remove the binding and confirm the call fails.
+
+```bash
+oc delete clusterrolebinding mcp-tools-greet-only-agent
+# call test1_greet with the SA token -> must be 403
+oc apply -f manifests/10-openshift-native-auth/rbac/clusterrolebinding-sa.yaml
+# -> must return to 200
+```
+
+- PASS only if 403 without the binding and 200 with it. Always re-apply the binding
+- Allow ~5s after each RBAC change before calling
+
+#### Check 16: No apostrophe in any AuthPolicy response body
+
+The Kuadrant WASM shim renders deny responses through CEL and wraps the body in triple single quotes. An apostrophe closes that literal early, CEL fails to parse, and the shim panics, so no reply is sent: the request hangs until the Route times out and the client gets HTML `504 Gateway Time-out` instead of a JSON `403`. Authorino logs `authorized: false` correctly, so the decision was right and only the reply broke, which makes this very hard to attribute.
+
+```bash
+oc get authpolicy -n mcp-gateway -o json \
+  | jq -r '.items[] | .metadata.name as $n
+           | [.spec, .spec.defaults] | map(select(. != null)) | .[]
+           | .rules.response // empty | tostring | select(test("'"'"'"))
+           | "\($n) has an apostrophe in a response body"'
+```
+
+- PASS if nothing is printed
+- FAIL for each policy that matches, and confirm with:
+  `oc logs -n mcp-gateway deployment/mcp-gateway-istio --tail=50 | grep -A3 'wasm log'`
+  looking for `panicked at src/kuadrant/pipeline/tasks/send_reply.rs` and `MissingOpeningQuote`
+- Also treat a denied tool call returning 504 after ~30s as this bug until proven otherwise
+
+#### Check 17: The rate limit counter is per-identity, not one global bucket
+
+`x-mcp-verified-sub` is empty on this track, because the router derives it from a verified JWT and OpenShift tokens are opaque. A counter on it does not error, it silently collapses into one shared bucket.
+
+```bash
+oc get ratelimitpolicy mcp-gateway-ratelimit -n mcp-gateway -o jsonpath='{.spec.limits.per-user.counters[0].expression}{"\n"}'
+oc get authpolicy mcp-auth-policy-openshift -n mcp-gateway -o jsonpath='{.spec.defaults.rules.response.success.filters}{"\n"}'
+```
+
+- FAIL if the counter expression mentions `x-mcp-verified-sub`
+- FAIL if the counter reads `auth.identity.*` but the AuthPolicy has no `response.success.filters` block exporting it. Authorino only emits dynamic metadata it is told to, so without the export the counter is unresolvable
+- PASS if the burst test in Phase 2 reported both a 429 and that a second identity kept its own budget
+
 ---
 
 ### Phase 4: Guide Content Verification
@@ -436,6 +568,64 @@ DEPLOY_EXISTS=$(oc get deployment mcp-gateway-openshift-default -n gateway-syste
 - PASS if deployment `mcp-gateway-openshift-default` exists in `gateway-system`
 - FAIL if deployment name is different or not in that namespace
 
+
+#### Content Check 8: Phase 10 discovery and OAuth limits (10-openshift-native-auth.adoc)
+
+The page claims the gateway's own metadata is served unauthenticated, that OpenShift's RFC 8414 metadata lives on the kube-apiserver and NOT on the issuer host, and that there is no Dynamic Client Registration. Verify all three:
+
+```bash
+curl -sk -o /dev/null -w '%{http_code}\n' "https://mcp.${CLUSTER_DOMAIN}/.well-known/oauth-protected-resource"
+curl -sk "https://mcp.${CLUSTER_DOMAIN}/.well-known/oauth-protected-resource" | jq -c '{resource,authorization_servers}'
+
+OAUTH_HOST=$(oc get route oauth-openshift -n openshift-authentication -o jsonpath='{.spec.host}')
+curl -sk -o /dev/null -w '%{http_code}\n' "https://${OAUTH_HOST}/.well-known/oauth-authorization-server"
+
+oc get --raw '/.well-known/oauth-authorization-server' | jq -r '.issuer, has("registration_endpoint")'
+```
+
+- PASS if the protected-resource endpoint returns 200 without a token (proves the `!request.path.contains('/.well-known')` predicate works)
+- PASS if `authorization_servers` points at the oauth-openshift route
+- PASS if the issuer host returns 404 and the kube-apiserver returns the document, with `issuer` equal to the oauth-openshift route URL. This is the RFC 8414 mismatch the page documents
+- PASS if `registration_endpoint` is `false` (no DCR)
+- FAIL on any difference, and update the page if OpenShift changed behaviour
+
+#### Content Check 9: Token is opaque (10-openshift-native-auth.adoc)
+
+```bash
+oc whoami -t | cut -c1-7
+oc get authentication.config/cluster -o jsonpath='{.spec.type}{"\n"}'
+```
+
+- PASS if the token starts with `sha256~` and the auth type is empty or `IntegratedOAuth`. This is the justification for `kubernetesTokenReview` over `jwt`
+- WARN if the type is `OIDC`: tokens are real JWTs, so Phase 7 applies and Phase 10 is not needed. Note it in the report
+
+#### Content Check 10: The documented 403 body (10-openshift-native-auth.adoc)
+
+```bash
+# with a ServiceAccount session, call a denied tool and print the body
+```
+
+- PASS if the body is the documented JSON-RPC error with `"code": -32600`
+- FAIL if HTML comes back instead, which means Check 16 (apostrophe) is firing
+
+#### Content Check 11: SelfSubjectAccessReview example (10-openshift-native-auth.adoc)
+
+```bash
+oc create -o jsonpath='{.status.allowed}{"\n"}' -f - <<'EOF'
+apiVersion: authorization.k8s.io/v1
+kind: SelfSubjectAccessReview
+spec:
+  resourceAttributes:
+    group: mcp.kuadrant.io
+    resource: mcp-test/risk-server
+    name: calculate_dti
+    verb: use
+EOF
+```
+
+- PASS if it prints `true` for a user bound to `mcp-tools-full`
+- This also confirms the slash in `resource` is accepted and matches by exact string compare
+
 ---
 
 ### Phase 5: Report Generation
@@ -515,6 +705,12 @@ Teardown is NOT run automatically. Inform the user they can run:
 | Kuadrant CR required | AuthPolicy won't enforce without Kuadrant CR in the namespace | HANDLED |
 | mcp-system namespace | Virtual server config secret goes to mcp-system, must exist before creating MCPVirtualServer | HANDLED |
 | envoyfilter-accept-header.yaml | Istio-specific, not used with openshift-default but still in the repo | KNOWN |
+| Apostrophe in an AuthPolicy response body panics the Kuadrant WASM shim | The shim renders deny replies through CEL wrapped in triple single quotes. A `'` closes the literal, CEL fails to parse, the shim panics in `send_reply.rs`, no reply is sent, and the client gets HTML 504 after ~30s instead of 403. Authorino logs the correct `authorized: false`, so the decision is fine and only the reply breaks. Found on RHCL 1.4 / v0.7.1 | UPSTREAM |
+| Authorino SA is `authorino-authorino` | Not `authorino`. The operator names it `<CR name>-authorino`. A ClusterRoleBinding to the wrong name applies cleanly and does nothing | BY DESIGN |
+| Authorino is not bound to `system:auth-delegator` | It gets `authorino-manager-k8s-auth-role` from its operator instead, so probing for `system:auth-delegator` is a false negative | BY DESIGN |
+| `oc auth can-i` cannot check tool access | Its two-arg form is `VERB TYPE/NAME`, so the slash in `mcp-test/risk-server` becomes the resource-name separator, and an unresolvable resource drops the API group. Use a raw SubjectAccessReview | BY DESIGN |
+| `x-mcp-toolname` is unprefixed | RBAC must grant `greet`, not `test1_greet`. The router strips the registration prefix before setting the header | BY DESIGN |
+| `serviceAccountIssuer` is often empty | That means the default `https://kubernetes.default.svc`. Derive the TokenReview audience from it with that fallback; ROSA/HCP report a cloud STS URL | BY DESIGN |
 
 ## Troubleshooting
 
@@ -525,3 +721,7 @@ Teardown is NOT run automatically. Inform the user they can run:
 - **HTTP 000 on MCP endpoint**: Gateway pod restarting. Check `oc get pods -n gateway-system`.
 - **Virtual server "not found"**: Check mcp-system namespace exists and config secret is present. Restart broker.
 - **Restricted user gets 200 on risk tools**: Authorization policy not enforced on mcps listener. Check `oc get authpolicy -n mcp-gateway`.
+- **Denied tool returns 504 after ~30s instead of 403** (Phase 10): apostrophe in the AuthPolicy response body, see blind-spot Check 16. Confirm with `oc logs -n mcp-gateway deployment/mcp-gateway-istio --tail=50 | grep -A3 'wasm log'`.
+- **Every request returns 401 on Phase 10**: check Authorino can create TokenReviews (Check 12) and that the policy audience matches the cluster (Check 13), in that order.
+- **403 on every tool you granted** (Phase 10): almost always the prefixed tool name in `resourceNames`, see Check 14. Second most likely is a RoleBinding where a ClusterRoleBinding is needed, since the review is cluster-scoped.
+- **Nothing is ever rate limited on Phase 10**: the counter cannot resolve. Check the AuthPolicy exports the identity through `response.success.filters` (Check 17).

@@ -22,6 +22,8 @@ This phase configures:
 * {rhbk} deployed and realm imported (xref:06-deploy-keycloak.adoc[Phase 6])
 * {rhcl} 1.4 includes Kuadrant and Authorino operators as dependencies
 
+NOTE: If you do not want a second identity provider, xref:10-openshift-native-auth.adoc[Phase 10] does authentication and tool authorization with {ocp-short} tokens and RBAC instead, and skips Phase 6 entirely. The two tracks cannot be attached to the same Gateway listener at the same time.
+
 == Installation
 
 === Step 1: Get the {rhbk} Issuer URL

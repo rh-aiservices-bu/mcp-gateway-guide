@@ -49,6 +49,18 @@ oc delete mcpvirtualserver --all -n "$MCP_NS" --ignore-not-found 2>/dev/null || 
 log_step "Deleting AuthPolicy resources"
 oc delete authpolicy --all -n "$MCP_NS" --ignore-not-found 2>/dev/null || true
 
+# Delete rate limit policies
+log_step "Deleting RateLimitPolicy resources"
+oc delete ratelimitpolicy --all -n "$MCP_NS" --ignore-not-found 2>/dev/null || true
+
+# Delete Phase 10 cluster-scoped objects. These survive a namespace delete, so
+# without this block they are left behind on the cluster after a teardown.
+log_step "Deleting Phase 10 tool RBAC and OAuthClient"
+oc delete clusterrolebinding mcp-tools-full-user mcp-tools-greet-only-agent \
+    authorino-mcp-auth-delegator --ignore-not-found 2>/dev/null || true
+oc delete clusterrole mcp-tools-full mcp-tools-greet-only --ignore-not-found 2>/dev/null || true
+oc delete oauthclient mcp-inspector --ignore-not-found 2>/dev/null || true
+
 # Delete MCP server registrations
 log_step "Deleting MCPServerRegistration resources"
 oc delete mcpsr --all -n mcp-test --ignore-not-found 2>/dev/null || true

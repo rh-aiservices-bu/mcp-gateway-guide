@@ -115,6 +115,8 @@ When authentication and authorization are enabled (Phases 7-8), the Envoy filter
 
 This ordering means the MCP Router sets `x-mcp-toolname` and `x-mcp-servername` headers *before* the Kuadrant WASM filter evaluates authorization policies. This is why tool-level authorization works on the internal `mcps` listener but not on the public `mcp` listener (see xref:08-authorization.adoc[Phase 8]).
 
+The filter chain does not care which identity mechanism the AuthPolicy uses. xref:10-openshift-native-auth.adoc[Phase 10] keeps this exact ordering and swaps JWT validation for `kubernetesTokenReview` and the CEL claim check for `kubernetesSubjectAccessReview`.
+
 == Interactive Flow Visualizers
 
 Reading a sequence diagram tells you the order of things. It does not tell you *why* the order matters - why `ext_proc` has to run before the WASM filter, or why a cache miss sends an `initialize` back out through the gateway. These two visualizers animate the flows step by step, and every box is clickable for the detail behind it.
