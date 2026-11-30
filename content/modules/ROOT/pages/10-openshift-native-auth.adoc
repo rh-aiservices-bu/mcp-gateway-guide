@@ -10,6 +10,81 @@ It is a lot of moving parts if all you want is "only these people may call these
 
 NOTE: This phase is an *alternative* to Phases 6, 7 and 8, not an addition. Gateway API allows one AuthPolicy per listener, so the two tracks cannot be attached at the same time. Phase 9 (virtual servers) works with either.
 
+=== The Short Version
+
+To protect the gateway, Phases 6 to 8 need {rhbk}: a separate login server you install, give a realm, and fill with a list of who may run which tool. That is a lot of machinery to answer two questions.
+
+{ocp-short} already answers both. It knows who everyone is, and it has a permissions system. This phase asks {ocp-short} instead of running a second one.
+
+[cols="1,2,2", options="header"]
+|===
+| Question | With {rhbk} | With {ocp-short}
+
+| Who are you?
+| Log in to {rhbk} and get a token
+| Use the token you already have from `oc login`
+
+| May you run this tool?
+| A role inside a {rhbk} realm
+| An ordinary {ocp-short} permission, in a ClusterRole
+
+| How do I grant someone access?
+| Edit the realm, re-import it, get a new token
+| `oc adm policy add-cluster-role-to-user`
+|===
+
+Nothing in the right-hand column is new software. It is the cluster you already run.
+
+=== How a Request Flows
+
+////
+Diagram source, kept here so it can be edited. To regenerate the image:
+
+  base64 < diagram.mmd | tr -d '\n' | tr '+/' '-_'
+
+and paste the result after https://mermaid.ink/svg/ below. Note the tr '+/' '-_':
+mermaid.ink needs base64url, because a / in plain base64 breaks the URL path.
+
+graph TB
+    subgraph Caller["Who is calling"]
+        U["A person<br/>token from oc login"]
+        A["An agent pod<br/>its ServiceAccount token"]
+    end
+
+    subgraph GW["MCP Gateway"]
+        AN["1. Who are you?<br/>TokenReview"]
+        RL["2. Count this request<br/>30 per minute, per identity"]
+        BR["3. Which tool is this?<br/>server mcp-test/risk-server<br/>tool calculate_dti"]
+        AZ["4. May they use that tool?<br/>SubjectAccessReview"]
+    end
+
+    subgraph OCP["OpenShift, already running"]
+        API["API server<br/>validates the token"]
+        RB["RBAC<br/>ClusterRole: verb use<br/>on server + tool name"]
+    end
+
+    OK["The real MCP server"]
+    NO["403 Forbidden"]
+
+    U --> AN
+    A --> AN
+    AN <--> API
+    AN --> RL
+    RL --> BR
+    BR --> AZ
+    AZ <--> RB
+    AZ -->|allowed| OK
+    AZ -->|denied| NO
+////
+
+++++
+<img src="https://mermaid.ink/svg/Z3JhcGggVEIKICAgIHN1YmdyYXBoIENhbGxlclsiV2hvIGlzIGNhbGxpbmciXQogICAgICAgIFVbIkEgcGVyc29uPGJyLz50b2tlbiBmcm9tIG9jIGxvZ2luIl0KICAgICAgICBBWyJBbiBhZ2VudCBwb2Q8YnIvPml0cyBTZXJ2aWNlQWNjb3VudCB0b2tlbiJdCiAgICBlbmQKCiAgICBzdWJncmFwaCBHV1siTUNQIEdhdGV3YXkiXQogICAgICAgIEFOWyIxLiBXaG8gYXJlIHlvdT88YnIvPlRva2VuUmV2aWV3Il0KICAgICAgICBSTFsiMi4gQ291bnQgdGhpcyByZXF1ZXN0PGJyLz4zMCBwZXIgbWludXRlLCBwZXIgaWRlbnRpdHkiXQogICAgICAgIEJSWyIzLiBXaGljaCB0b29sIGlzIHRoaXM_PGJyLz5zZXJ2ZXIgbWNwLXRlc3Qvcmlzay1zZXJ2ZXI8YnIvPnRvb2wgY2FsY3VsYXRlX2R0aSJdCiAgICAgICAgQVpbIjQuIE1heSB0aGV5IHVzZSB0aGF0IHRvb2w_PGJyLz5TdWJqZWN0QWNjZXNzUmV2aWV3Il0KICAgIGVuZAoKICAgIHN1YmdyYXBoIE9DUFsiT3BlblNoaWZ0LCBhbHJlYWR5IHJ1bm5pbmciXQogICAgICAgIEFQSVsiQVBJIHNlcnZlcjxici8-dmFsaWRhdGVzIHRoZSB0b2tlbiJdCiAgICAgICAgUkJbIlJCQUM8YnIvPkNsdXN0ZXJSb2xlOiB2ZXJiIHVzZTxici8-b24gc2VydmVyICsgdG9vbCBuYW1lIl0KICAgIGVuZAoKICAgIE9LWyJUaGUgcmVhbCBNQ1Agc2VydmVyIl0KICAgIE5PWyI0MDMgRm9yYmlkZGVuIl0KCiAgICBVIC0tPiBBTgogICAgQSAtLT4gQU4KICAgIEFOIDwtLT4gQVBJCiAgICBBTiAtLT4gUkwKICAgIFJMIC0tPiBCUgogICAgQlIgLS0-IEFaCiAgICBBWiA8LS0-IFJCCiAgICBBWiAtLT58YWxsb3dlZHwgT0sKICAgIEFaIC0tPnxkZW5pZWR8IE5PCg==" alt="A request entering the MCP Gateway, authenticated with TokenReview and authorized with SubjectAccessReview against OpenShift RBAC" style="max-width:100%;height:auto">
+++++
+
+Reading it top to bottom: you present a token you already have, the gateway asks {ocp-short} whether the token is valid, counts the request against your per-minute budget, works out which tool you are asking for, and then asks {ocp-short} RBAC whether you may use that tool. Allowed calls reach the real MCP server. Denied calls get a `403`.
+
+NOTE: The diagram draws the gateway as one box on purpose. Steps 1 and 2 actually run on the public `mcp` listener and step 4 on the internal `mcps` listener, which is why this phase attaches two AuthPolicies rather than one. <<_the_same_two_listener_split,The Same Two-Listener Split>> below has the real shape.
+
 === What Replaces What
 
 [cols="1,2,2", options="header"]
