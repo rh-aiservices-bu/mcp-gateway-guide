@@ -1,0 +1,74 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+#
+# Without this file CodeRabbit reviews on the "chill" profile with no repo
+# context. It still found a real authentication bypass that way, but it also
+# missed a documented command that cannot run, an SSE pipeline on a plain JSON
+# response, and a pipefail trap that kills a script silently. The path
+# instructions below target those categories.
+reviews:
+  # chill drops lower confidence findings. This repo is a guide people copy
+  # commands out of, so a false positive costs less than a wrong command.
+  profile: assertive
+
+  path_instructions:
+    - path: "scripts/**/*.sh"
+      instructions: |
+        These scripts run with `set -euo pipefail`.
+
+        Flag any pipeline whose failure is swallowed, any function whose last
+        command can return non-zero and so kill the caller through a command
+        substitution, and any `|| log_warn` that hides a failure the script
+        then reports as success. A phase that cannot enforce an AuthPolicy must
+        exit non-zero, not warn.
+
+        Flag a check that always passes, for example a count defaulted to 0 and
+        then reported as OK, or a conditional that treats any HTTP code other
+        than one specific value as success.
+
+    - path: "content/modules/ROOT/pages/*.adoc"
+      instructions: |
+        Every command shown here must run exactly as written. Readers copy them.
+
+        Check that `oc` subcommands accept the argument shapes used. `oc auth
+        can-i VERB TYPE/NAME` reads the slash as a resource-name separator, and
+        `oc create clusterrole --resource=a/b.group` fails the same way, so a
+        resource containing a slash needs a raw SubjectAccessReview or YAML.
+
+        Check pipelines against the real response framing: `initialize` returns
+        plain `application/json`, while `tools/call` returns an SSE stream, so
+        only the latter should strip a `data: ` prefix.
+
+        Check that step cross-references still match the headings after any
+        reorder, and flag a claim that contradicts another page or the
+        manifests.
+
+    - path: "manifests/**/*.tmpl"
+      instructions: |
+        Rendered with `envsubst`, which only substitutes exported variables. A
+        variable that is assigned but not exported renders empty, so flag that.
+
+        In a Kuadrant AuthPolicy, a `/.well-known` predicate must use
+        `request.url_path`. `request.path` includes the query string, so
+        `!request.path.contains('/.well-known')` lets `POST /mcp?x=/.well-known`
+        skip the whole policy.
+
+        No `response` body may contain an apostrophe. The Wasm shim renders deny
+        replies through CEL wrapped in triple single quotes, so a quote closes
+        the literal, the shim panics and the client gets a hung 504 instead of a
+        403. Tracked as CONNLINK-2134.
+
+    - path: "manifests/**/rbac/*"
+      instructions: |
+        The gateway sends `x-mcp-toolname` without the registration prefix, so a
+        tool called `risk_calculate_dti` must be granted as `calculate_dti`.
+
+        The SubjectAccessReview carries no namespace, so it is cluster scoped and
+        only ClusterRoleBindings apply. Flag a RoleBinding used where a
+        ClusterRoleBinding is required.
+
+        Substituted usernames must be quoted, so a numeric username stays a YAML
+        string.
+
+tools:
+  shellcheck:
+    enabled: true
